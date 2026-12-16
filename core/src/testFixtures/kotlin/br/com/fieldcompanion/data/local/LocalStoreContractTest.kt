@@ -10,6 +10,7 @@ import br.com.fieldcompanion.data.model.PortKind
 import br.com.fieldcompanion.data.model.Rack
 import br.com.fieldcompanion.data.model.RackFace
 import br.com.fieldcompanion.data.model.Site
+import br.com.fieldcompanion.data.model.SiteImportOrigin
 import br.com.fieldcompanion.data.model.TileStatus
 import br.com.fieldcompanion.data.model.TileTarget
 import br.com.fieldcompanion.data.model.TileType
@@ -335,6 +336,20 @@ abstract class LocalStoreContractTest {
         assertEquals(before, store.site(Samples.SITE_A))
         assertEquals(1_000L, store.downloads().single().syncedAtMillis)
         assertEquals(switchPort, store.port(Samples.SITE_A, PortKind.INTERFACE, 1010))
+    }
+
+    @Test fun anImportedCopyKeepsItsOriginUntilTheNextCopy() = runTest {
+        val origin = SiteImportOrigin(importedAtMillis = 5_000, exportedBy = "field.tech", expiresAtMillis = 9_000)
+        val imported = Samples.siteA(syncedAt = 1_000).copy(importOrigin = origin)
+        stageFullCopy(1_000).commit(imported)
+        assertEquals(origin, store.site(Samples.SITE_A)!!.importOrigin)
+        assertEquals(origin, store.downloadedSites().single().importOrigin)
+        assertEquals(1_000L, store.downloads().single().syncedAtMillis) // the export time, not the import time
+
+        // A download replaces the copy: it is no longer labelled as imported.
+        stageFullCopy(2_000).commit(Samples.siteA(syncedAt = 2_000))
+        assertNull(store.site(Samples.SITE_A)!!.importOrigin)
+        assertNull(store.downloadedSites().single().importOrigin)
     }
 
     @Test fun removingAndReplacingASiteDropsItsConnections() = runTest {

@@ -25,8 +25,21 @@ import br.com.fieldcompanion.currentAppLanguage
 import br.com.fieldcompanion.setAppLanguage
 import br.com.fieldcompanion.ui.FieldApp
 import br.com.fieldcompanion.ui.components.ActivityOverlayLayout
+import br.com.fieldcompanion.ui.screens.LockScreen
+import br.com.fieldcompanion.ui.screens.PhoneRegistrationScreen
 import br.com.fieldcompanion.ui.screens.SignInDraftViewModel
 import br.com.fieldcompanion.ui.screens.SignInScreen
+import br.com.fieldcompanion.ui.screens.SiteImportDialog
+import br.com.fieldcompanion.ui.screens.SiteImportViewModel
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
+import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.withResumed
+import kotlinx.coroutines.launch
 import br.com.fieldcompanion.ui.theme.FieldTheme
 import br.com.fieldcompanion.work.DownloadNotifications
 
@@ -51,67 +64,102 @@ class MainActivity : AppCompatActivity() {
                 val message by session.message.collectAsState()
                 var settingsOpen by rememberSaveable { mutableStateOf(false) }
                 var offlineSitesFromSettings by rememberSaveable { mutableStateOf(false) }
+                var registering by rememberSaveable { mutableStateOf(false) }
+                var accountlessImport by rememberSaveable { mutableStateOf(false) }
+                val locked by session.locked.collectAsState()
+                var noScreenLock by rememberSaveable { mutableStateOf(false) }
                 val current = active
+                val packagesOnly = current?.packagesOnly == true
+                // A packages-only session has no account: the sign-in form starts empty.
+                val accountCredentials = current?.credentials?.takeIf { !packagesOnly }
+                val showLock = packagesOnly && locked && !cleanup
                 val showSettings = (settingsOpen && !offlineSitesFromSettings) || cleanup || current == null
                 LaunchedEffect(current, ready) {
-                    if (ready) signInDraft.forAccount(current?.credentials, current?.generation)
+                    if (ready) signInDraft.forAccount(accountCredentials, current?.generation)
                     if (current == null) {
                         settingsOpen = false
                         offlineSitesFromSettings = false
                     }
                 }
-                if (showSettings) SideEffect { setSecure(true) }
+                if (showSettings || showLock || packagesOnly) SideEffect { setSecure(true) }
+                LaunchedEffect(showLock) {
+                    if (showLock) promptUnlock { noScreenLock = it }
+                }
 
-                when {
-                    !ready -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
-                    }
-                    showSettings -> ActivityOverlayLayout(Modifier.fillMaxSize()) {
-                        SignInScreen(
-                            draft = signInDraft,
-                            sessionGeneration = current?.generation,
-                            credentials = current?.credentials,
-                            signedIn = current != null,
+                // The outer layout hosts overlays that outlive a session change (the accountless import).
+                ActivityOverlayLayout(Modifier.fillMaxSize()) {
+                    when {
+                        !ready -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                        showLock -> LockScreen(
+                            noScreenLock = noScreenLock,
                             busy = busy,
-                            cleanupRequired = cleanup,
-                            error = message?.let { stringResource(it) },
-                            pendingRevocations = session.pendingRevocations,
-                            passwordSignIn = session.passwordSignIn,
-                            onSave = session::save,
-                            onSampleData = if (BuildConfig.DEBUG && current == null && !cleanup) ({
-                                signInDraft.discard()
-                                session.useSampleData()
-                            }) else null,
-                            onSignOut = {
-                                signInDraft.discard()
-                                session.signOut()
-                            },
-                            onBack = {
-                                signInDraft.discard()
-                                settingsOpen = false
-                            },
-                            selectedLanguage = currentAppLanguage(this@MainActivity),
-                            onSelectLanguage = { setAppLanguage(this@MainActivity, it) },
-                            onOpenOfflineSites = {
-                                signInDraft.discard()
-                                offlineSitesFromSettings = true
-                            },
+                            onUnlock = { promptUnlock { noScreenLock = it } },
+                            onLeave = session::signOut,
                         )
+                        showSettings -> ActivityOverlayLayout(Modifier.fillMaxSize()) {
+                            SignInScreen(
+                                draft = signInDraft,
+                                sessionGeneration = current?.generation,
+                                credentials = accountCredentials,
+                                signedIn = current != null,
+                                busy = busy,
+                                cleanupRequired = cleanup,
+                                error = message?.let { stringResource(it) },
+                                pendingRevocations = session.pendingRevocations,
+                                passwordSignIn = session.passwordSignIn,
+                                onSave = session::save,
+                                onSampleData = if (BuildConfig.DEBUG && current == null && !cleanup) ({
+                                    signInDraft.discard()
+                                    session.useSampleData()
+                                }) else null,
+                                onSignOut = {
+                                    signInDraft.discard()
+                                    session.signOut()
+                                },
+                                onBack = {
+                                    signInDraft.discard()
+                                    settingsOpen = false
+                                },
+                                selectedLanguage = currentAppLanguage(this@MainActivity),
+                                onSelectLanguage = { setAppLanguage(this@MainActivity, it) },
+                                onOpenOfflineSites = {
+                                    signInDraft.discard()
+                                    offlineSitesFromSettings = true
+                                },
+                                packagesOnlyInstance = current?.packagesOnlyInstance,
+                                onRegisterPhone = { registering = true },
+                                onImportPackage = if (current == null && !cleanup) ({ accountlessImport = true }) else null,
+                            )
+                            if (registering) PhoneRegistrationScreen(onClose = { registering = false })
+                        }
+                        current != null -> key(current.generation.value, current.credentials?.certificateSha256) {
+                            if (!packagesOnly) SideEffect { setSecure(false) }
+                            FieldApp(
+                                repository = current.repository,
+                                localStore = current.store,
+                                planImages = current.planImages,
+                                onOpenSettings = {
+                                    setSecure(true)
+                                    offlineSitesFromSettings = false
+                                    settingsOpen = true
+                                },
+                                onToggleOffline = current.toggleOffline,
+                                usingSampleData = current.credentials == null,
+                                offlineSitesBack = if (offlineSitesFromSettings) ({ offlineSitesFromSettings = false }) else null,
+                            )
+                        }
                     }
-                    current != null -> key(current.generation.value, current.credentials?.certificateSha256) {
-                        SideEffect { setSecure(false) }
-                        FieldApp(
-                            repository = current.repository,
-                            localStore = current.store,
-                            planImages = current.planImages,
-                            onOpenSettings = {
-                                setSecure(true)
-                                offlineSitesFromSettings = false
-                                settingsOpen = true
-                            },
-                            onToggleOffline = current.toggleOffline,
-                            usingSampleData = current.credentials == null,
-                            offlineSitesBack = if (offlineSitesFromSettings) ({ offlineSitesFromSettings = false }) else null,
+                    if (accountlessImport) {
+                        // Its own model, bound to the session holder: the result stays on screen while the
+                        // first package opens packages-only mode and the app switches to the imported site.
+                        val accountless: SiteImportViewModel = viewModel(key = "accountless-site-import")
+                        SideEffect { accountless.bind(session) { file, replace -> session.importWithoutAccount(file, replace) } }
+                        SiteImportDialog(
+                            accountless,
+                            onClose = { accountlessImport = false },
+                            intro = stringResource(R.string.site_import_intro_packages_only),
                         )
                     }
                 }
@@ -121,12 +169,43 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        session.cameToForeground()
         session.foreground.value = true
     }
 
     override fun onStop() {
         session.foreground.value = false
+        // A configuration change is not leaving the app.
+        if (!isChangingConfigurations) session.wentToBackground()
         super.onStop()
+    }
+
+    /**
+     * Asks for the phone's screen lock or biometrics; [onNoScreenLock] true when the phone has
+     * neither (the lock screen then only offers to leave packages-only mode).
+     */
+    private fun promptUnlock(onNoScreenLock: (Boolean) -> Unit) {
+        val authenticators = BIOMETRIC_WEAK or DEVICE_CREDENTIAL
+        if (BiometricManager.from(this).canAuthenticate(authenticators) != BiometricManager.BIOMETRIC_SUCCESS) {
+            onNoScreenLock(true)
+            return
+        }
+        onNoScreenLock(false)
+        // The prompt is a fragment: show it once the activity is resumed (not while it is starting).
+        lifecycleScope.launch {
+            lifecycle.withResumed {
+                val prompt = BiometricPrompt(this@MainActivity, ContextCompat.getMainExecutor(this@MainActivity), object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = session.unlock()
+                })
+                prompt.authenticate(
+                    BiometricPrompt.PromptInfo.Builder()
+                        .setTitle(getString(R.string.lock_title))
+                        .setSubtitle(getString(R.string.lock_text))
+                        .setAllowedAuthenticators(authenticators)
+                        .build(),
+                )
+            }
+        }
     }
 
     private fun setSecure(enabled: Boolean) {

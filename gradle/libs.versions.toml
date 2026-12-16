@@ -42,8 +42,16 @@ bouncycastle = "1.87"
 # plugin (Tink for Python). tink-android is a plain JAR (protobuf shaded inside) that also runs on the
 # JVM, so :netbox tests use the same artifact the APK ships.
 tink = "1.24.0"
+# Phone registration (issue #16): the registration code is drawn as a QR code by ZXing's core
+# encoder (plain Java, no Android or camera parts). Packages-only mode is locked with the phone's
+# screen lock or biometrics through androidx.biometric 1.1.0 (the last stable line; works with
+# AppCompatActivity, minSdk 14).
+zxing = "3.5.3"
+biometric = "1.1.0"
 
 [libraries]
+zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
+androidx-biometric = { group = "androidx.biometric", name = "biometric", version.ref = "biometric" }
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
 mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version.ref = "okhttp" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "serialization" }

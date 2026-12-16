@@ -85,6 +85,12 @@ internal fun SignInScreen(
     /** Shown under the title; screenshot tests pass a fixed value instead of the git-stamped name. */
     appVersion: Pair<String, Int> = BuildConfig.VERSION_NAME to BuildConfig.VERSION_CODE,
     onOpenOfflineSites: (() -> Unit)? = null,
+    /** Packages-only mode (RFC §8.2): the NetBox instance its packages come from; no account. */
+    packagesOnlyInstance: String? = null,
+    /** Opens this phone's registration screen (site packages, issue #16). */
+    onRegisterPhone: (() -> Unit)? = null,
+    /** Imports a package without signing in, which starts packages-only mode. */
+    onImportPackage: (() -> Unit)? = null,
     draft: SignInDraftViewModel = viewModel(),
     sessionGeneration: SessionGeneration? = credentials?.generation,
     qrScannerContent: @Composable ((String) -> Unit, () -> Unit) -> Unit = { onCode, onClose ->
@@ -128,7 +134,13 @@ internal fun SignInScreen(
     var accepted by remember(credentials) { mutableStateOf<Pair<String, String>?>(null) }
     val scope = rememberCoroutineScope()
     val res = LocalContext.current.resources
-    val clearLabel = stringResource(if (cleanupRequired) R.string.settings_clear_local_data else R.string.settings_sign_out)
+    val clearLabel = stringResource(
+        when {
+            cleanupRequired -> R.string.settings_clear_local_data
+            packagesOnlyInstance != null -> R.string.packages_only_leave
+            else -> R.string.settings_sign_out
+        },
+    )
     val enabled = !testing && !signingIn && !busy && !cleanupRequired
     val destination = canonicalUrlOrNull(url)
     val usesSavedDestination = credentials?.url?.let(::canonicalUrlOrNull)?.let { it == destination } == true
@@ -295,6 +307,7 @@ internal fun SignInScreen(
             if (signedIn && !cleanupRequired) {
                 Text(stringResource(R.string.app_full_name), style = MaterialTheme.typography.titleSmall)
                 Text(stringResource(R.string.brand_notice), style = MaterialTheme.typography.bodySmall)
+                packagesOnlyInstance?.let { Text(stringResource(R.string.packages_only_note, it)) }
             }
             if (signedIn && !cleanupRequired && onSelectLanguage != null) {
                 AccountLanguagePicker(selected = selectedLanguage, onSelect = onSelectLanguage)
@@ -428,6 +441,23 @@ internal fun SignInScreen(
                 },
                 enabled = enabled,
             ) { Text(stringResource(if (tokenMode) R.string.sign_in_use_password else R.string.sign_in_use_token)) }
+            if (!signedIn && !cleanupRequired && (onRegisterPhone != null || onImportPackage != null)) {
+                // No network to NetBox: register the phone once, then import packages exported for it.
+                Text(stringResource(R.string.sign_in_no_network_title), style = MaterialTheme.typography.titleSmall)
+                Text(stringResource(R.string.sign_in_no_network_text), style = MaterialTheme.typography.bodySmall)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    onRegisterPhone?.let {
+                        OutlinedButton(onClick = it, enabled = enabled, modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.phone_register_title))
+                        }
+                    }
+                    onImportPackage?.let {
+                        OutlinedButton(onClick = it, enabled = enabled, modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.offline_sites_import))
+                        }
+                    }
+                }
+            }
             if (onSampleData != null) {
                 TextButton(onClick = onSampleData, enabled = enabled) { Text(stringResource(R.string.settings_sample_data)) }
             }
@@ -441,7 +471,10 @@ internal fun SignInScreen(
             }
             if (signedIn && !cleanupRequired && onOpenOfflineSites != null) {
                 OfflineSiteAction(R.string.offline_sites_title, onClick = onOpenOfflineSites, enabled = enabled)
-                OfflineDownloadPreference(enabled = enabled)
+                if (packagesOnlyInstance == null) OfflineDownloadPreference(enabled = enabled)
+            }
+            if (signedIn && !cleanupRequired && onRegisterPhone != null) {
+                TextButton(onClick = onRegisterPhone, enabled = enabled) { Text(stringResource(R.string.phone_register_title)) }
             }
             if (signedIn && !cleanupRequired) {
                 TextButton(onClick = onBack, enabled = !busy) { Text(stringResource(R.string.a11y_back)) }
@@ -570,7 +603,7 @@ internal fun SignInScreen(
         AlertDialog(
             onDismissRequest = { confirmSignOut = false },
             title = { Text(stringResource(R.string.settings_confirm_title, clearLabel)) },
-            text = { Text(stringResource(R.string.settings_clear_text)) },
+            text = { Text(stringResource(if (packagesOnlyInstance != null) R.string.lock_leave_text else R.string.settings_clear_text)) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmSignOut = false

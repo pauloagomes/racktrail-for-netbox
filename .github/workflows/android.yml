@@ -11,7 +11,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -21,6 +21,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Unit tests, debug build and lint
         run: ./gradlew --no-daemon :core:test :netbox:test :app:assembleDebug :app:lintDebug
+      # The app's JVM tests (Robolectric): database migrations, view models and the screenshot
+      # references in app/src/test/screenshots. A changed screen fails here; its *_actual.png and
+      # *_compare.png images are in the "screenshots" artifact.
+      - name: App unit tests and screenshots
+        run: ./gradlew --no-daemon :app:verifyRoborazziDebug
+      # Room writes the schema JSON while compiling: a difference means app/schemas was not updated
+      # with the entities (or the other way round).
+      - name: Room schemas match the entities
+        run: git diff --exit-code -- app/schemas
       - name: Reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -29,7 +38,17 @@ jobs:
           path: |
             core/build/reports/tests/
             netbox/build/reports/tests/
+            app/build/reports/tests/
             app/build/reports/lint-results-debug.html
+      - name: Screenshots
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: |
+            app/build/outputs/roborazzi/
+            app/build/reports/roborazzi/
+          if-no-files-found: ignore
 
   site-package-python:
     # The NetBox side of site packages (issue #16): format tests and the cross-language vectors.

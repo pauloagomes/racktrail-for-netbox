@@ -70,6 +70,8 @@ class NetBoxClient internal constructor(
     private val uploadTimeoutMillis: Long = UPLOAD_TIMEOUT_MILLIS,
     /** How reads wait out a 429/503 (throttling proxy). Tests pass a fast sleeper. */
     internal val retryPolicy: RetryPolicy = RetryPolicy(),
+    /** Packages-only mode ([packagesOnly]): no token, and no request ever leaves the phone. */
+    private val noNetwork: Boolean = false,
 ) {
     constructor(credentials: NetBoxCredentials) : this(
         credentials.url,
@@ -81,6 +83,9 @@ class NetBoxClient internal constructor(
     )
 
     val serverUrl = normalizeUrl(baseUrl)
+
+    /** True for the client of packages-only mode, which sends nothing ([packagesOnly]). */
+    val packagesOnly: Boolean get() = noNetwork
     private val tokenValue = token.trim()
     private val authorization: String? = if (anonymous) null else authorizationFor(tokenValue)
     private val transport = transport.newBuilder().followRedirects(false).followSslRedirects(false)
@@ -119,6 +124,7 @@ class NetBoxClient internal constructor(
         photoType: String? = null,
         photoId: Long? = null,
     ): Boolean {
+        if (noNetwork) return false
         if (anonymous) return method == "POST" && url == apiBase.resolve(TOKEN_PROVISION_PATH)
         return when (method) {
             "GET" -> true
@@ -477,6 +483,8 @@ class NetBoxClient internal constructor(
         readErrors: Boolean = false,
         read: (Response) -> T,
     ): T {
+        // Packages-only mode has no NetBox to reach: every read fails as if NetBox were unreachable.
+        if (noNetwork) throw FieldError.Offline
         val request = Request.Builder().url(url)
             .cacheControl(CacheControl.FORCE_NETWORK)
             .header("Accept", accept)
@@ -687,6 +695,14 @@ class NetBoxClient internal constructor(
 
         /** Revokes a pending token with the pinned trust it was created under. */
         suspend fun revoke(revocation: PendingRevocation) = revocation.revokeWith(defaultTransport)
+
+        /**
+         * The client of packages-only mode (issue #16): it names the NetBox instance that site
+         * packages must come from, has no token and refuses every request before it is built, so
+         * the phone never contacts that NetBox.
+         */
+        fun packagesOnly(instanceUrl: String): NetBoxClient =
+            NetBoxClient(instanceUrl, "", defaultTransport, anonymous = true, noNetwork = true)
 
         internal suspend fun revokeWithTransportForTest(revocation: PendingRevocation, transport: OkHttpClient) =
             revocation.revokeWith(transport)

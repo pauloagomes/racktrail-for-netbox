@@ -2,6 +2,7 @@ package br.com.fieldcompanion.netbox
 
 import br.com.fieldcompanion.data.local.PlanImageType
 import br.com.fieldcompanion.data.model.SiteImportError
+import br.com.fieldcompanion.data.model.SiteImportOrigin
 import br.com.fieldcompanion.data.model.SiteImportResult
 import br.com.fieldcompanion.data.model.PhoneKey
 import br.com.fieldcompanion.data.model.SitePackageFile
@@ -146,7 +147,11 @@ class NetBoxFieldRepository(
     private val phoneKey: () -> PhoneKey? = { null },
     /** Where a site package file is read and decrypted. */
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** Package expiry; the app passes a [br.com.fieldcompanion.data.local.LatestTimeClock]. */
+    private val expiryClock: () -> Long = clock,
 ) : FieldRepository, SiteDownloadRunner {
+
+    override val packagesOnly: Boolean get() = client.packagesOnly
 
     init {
         require(pageSize in 1..MAX_PAGE_SIZE) { "pageSize must be 1..$MAX_PAGE_SIZE" }
@@ -1202,7 +1207,7 @@ class NetBoxFieldRepository(
         val siteId = header.siteId
         val instance = runCatching { NetBoxClient.normalizeUrl(header.instanceUrl) }.getOrNull()
         if (instance != client.serverUrl) throw SitePackageException(SiteImportError.OTHER_INSTANCE)
-        if (clock() >= header.expiresAtMillis) throw SitePackageException(SiteImportError.EXPIRED)
+        if (expiryClock() >= header.expiresAtMillis) throw SitePackageException(SiteImportError.EXPIRED)
 
         return downloadLock.withLock {
             val copy = _downloads.value[siteId]
@@ -1336,7 +1341,12 @@ class NetBoxFieldRepository(
         val planIds = plans.map { it.id }.toSet()
         val tiles = tileDtos.distinctBy { it.id }.map(::tile).filter { it.floorPlanId in planIds }
         val files = backgrounds.filterKeys { it in planIds }
-        return validated(SiteSnapshot(site(site), reader.header.exportedAtMillis, devices, emptyMap(), racks, plans, tiles, files, locations))
+        return validated(
+            SiteSnapshot(
+                site(site), reader.header.exportedAtMillis, devices, emptyMap(), racks, plans, tiles, files, locations,
+                importOrigin = SiteImportOrigin(clock(), reader.header.exportedBy, reader.header.expiresAtMillis),
+            ),
+        )
     }
 
     /* ---------- work list (local only) ---------- */

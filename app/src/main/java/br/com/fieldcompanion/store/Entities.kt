@@ -33,6 +33,12 @@ data class SiteEntity(
     @ColumnInfo(name = "synced_at") val syncedAtMillis: Long,
     /** 1 when the copy has its connections (full download, schema 3); 0 for older copies. */
     @ColumnInfo(name = "full_copy", defaultValue = "0") val fullCopy: Boolean = false,
+    /** Schema 4 (issue #16): when a site package was imported as this copy; null for a download. */
+    @ColumnInfo(name = "imported_at") val importedAtMillis: Long? = null,
+    /** The NetBox user who exported the imported package; null for a download. */
+    @ColumnInfo(name = "exported_by") val exportedBy: String? = null,
+    /** When the imported package expires; packages-only mode deletes the copy then. Null for a download. */
+    @ColumnInfo(name = "package_expires_at") val packageExpiresAtMillis: Long? = null,
 )
 
 @Entity(

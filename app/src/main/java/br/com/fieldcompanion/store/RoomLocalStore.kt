@@ -135,7 +135,7 @@ class RoomLocalStore(
             .openHelperFactory(SupportOpenHelperFactory(passphrase))
             // 2 → 3 keeps every saved copy and the work list. Only a schema without a migration
             // (version 1, never released) is recreated.
-            .addMigrations(MIGRATION_2_3)
+            .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
             .fallbackToDestructiveMigration()
             .addCallback(object : RoomDatabase.Callback() {
                 // The old schema's rows are gone: its images go too, under a new image key.
@@ -338,6 +338,7 @@ class RoomLocalStore(
                     DownloadEstimates.estimate(site.id, siteCounts, pageSize = 100).estimatedBytes + imageBytes,
                     siteCounts,
                     fullCopy = site.fullCopy,
+                    importOrigin = with(Codecs) { site.importOrigin() },
                 )
             }.sortedWith(compareBy({ it.site.name }, { it.siteId }))
         }

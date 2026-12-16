@@ -47,3 +47,17 @@ internal val MIGRATION_2_3 = object : Migration(2, 3) {
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_ip_addresses_site_id_device_id` ON `ip_addresses` (`site_id`, `device_id`)")
     }
 }
+
+/**
+ * Schema 3 → 4 (issue #16, site packages). Three nullable columns on `sites`: when a copy was
+ * imported from a package, who exported it and when the package expires, so the screen can label it
+ * and packages-only mode can delete it. Existing copies are downloads and
+ * stay as they are (null). The SQL matches app/schemas/br.com.fieldcompanion.store.FieldDatabase/4.json.
+ */
+internal val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `sites` ADD COLUMN `imported_at` INTEGER")
+        db.execSQL("ALTER TABLE `sites` ADD COLUMN `exported_by` TEXT")
+        db.execSQL("ALTER TABLE `sites` ADD COLUMN `package_expires_at` INTEGER")
+    }
+}

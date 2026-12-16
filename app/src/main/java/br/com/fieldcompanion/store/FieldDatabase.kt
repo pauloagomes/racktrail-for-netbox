@@ -16,8 +16,9 @@ import androidx.room.RoomDatabase
         PortMappingEntity::class, IpAddressEntity::class,
     ],
     // 2: (site_id, id) keys. 3: full site copies (issue #4), added by MIGRATION_2_3 without
-    // touching the saved copies or the work list. Schemas are exported to app/schemas.
-    version = 3,
+    // touching the saved copies or the work list. 4: where an imported copy came from (issue #16),
+    // MIGRATION_3_4. Schemas are exported to app/schemas.
+    version = 4,
     exportSchema = true,
 )
 internal abstract class FieldDatabase : RoomDatabase() {

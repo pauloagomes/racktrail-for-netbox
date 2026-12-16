@@ -7,6 +7,7 @@ import br.com.fieldcompanion.data.model.Geometry
 import br.com.fieldcompanion.data.model.Rack
 import br.com.fieldcompanion.data.model.Site
 import br.com.fieldcompanion.data.model.SiteDownload
+import br.com.fieldcompanion.data.model.SiteImportOrigin
 import br.com.fieldcompanion.data.model.SiteCounts
 
 /**
@@ -35,6 +36,8 @@ data class SiteSnapshot(
     val backgroundFiles: Map<Long, String> = emptyMap(),
     /** The site's NetBox locations, with their parents (full download only). */
     val locations: List<SiteLocation> = emptyList(),
+    /** Set when the copy was imported from a site package (issue #16), null for a download. */
+    val importOrigin: SiteImportOrigin? = null,
 ) {
     val download: SiteDownload get() = SiteDownload(site.id, syncedAtMillis)
 
