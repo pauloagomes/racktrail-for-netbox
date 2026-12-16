@@ -48,6 +48,8 @@ internal fun LockScreen(noScreenLock: Boolean, busy: Boolean, onUnlock: () -> Un
         Text(stringResource(R.string.lock_title), style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
         if (noScreenLock) {
             Text(stringResource(R.string.lock_no_screen_lock), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = Field.colors.hot, textAlign = TextAlign.Center)
+            // Back from the phone's settings with a screen lock set: check again and unlock.
+            OfflineSiteAction(R.string.phone_register_check_again, onClick = onUnlock, enabled = !busy, primary = true)
         } else {
             Text(stringResource(R.string.lock_text), textAlign = TextAlign.Center)
             OfflineSiteAction(R.string.lock_unlock, onClick = onUnlock, enabled = !busy, primary = true)

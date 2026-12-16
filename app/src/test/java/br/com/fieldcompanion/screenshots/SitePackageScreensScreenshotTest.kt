@@ -93,9 +93,12 @@ class SitePackageScreensScreenshotTest {
 
     @Test fun leavingFromTheLockNeedsConfirmation() {
         var left = 0
-        showScreen(ScreenVariant.PHONE, { LockScreen(noScreenLock = true, busy = false, onUnlock = {}, onLeave = { left++ }) }) {
+        var checks = 0
+        showScreen(ScreenVariant.PHONE, { LockScreen(noScreenLock = true, busy = false, onUnlock = { checks++ }, onLeave = { left++ }) }) {
             waitForText(label(R.string.lock_no_screen_lock))
             captureScreen("lock-no-screen-lock", ScreenVariant.PHONE)
+            compose.onNodeWithText(label(R.string.phone_register_check_again)).performClick()
+            assertEquals(1, checks)
             compose.onNodeWithText(label(R.string.packages_only_leave)).performClick()
             compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isNotEmpty() }
             assertEquals(0, left)
