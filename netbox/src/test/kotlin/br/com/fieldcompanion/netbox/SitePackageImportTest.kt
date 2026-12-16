@@ -206,6 +206,34 @@ class SitePackageImportTest {
         )
     }
 
+    /** A package the NetBox plugin exported from a real NetBox 4.7 (netbox-plugin/tests/test_vectors.py). */
+    @Test fun aPackageFromTheNetBoxPluginImports() = runBlocking {
+        val vectors = File(System.getProperty("user.dir")).resolve("../netbox-plugin/tests/vectors").canonicalFile
+        val bytes = vectors.resolve("netbox-v1.rtsite").readBytes()
+        val code = SiteImportQrCode.parse(vectors.resolve("netbox-v1.uri").readText()) as SiteImportQrCode.Valid
+        online.value = false
+        val store = InMemoryLocalStore()
+        val client = NetBoxClient("https://netbox.example.test/", TOKEN, okhttp3.OkHttpClient())
+        val r = NetBoxFieldRepository(client, store, scope, connection = online, clock = { EXPORTED_AT }, downloadPagePauseMillis = 0)
+            .also { it.awaitReady() }
+        assertEquals(
+            SiteImportResult.Imported(1, "Fictitious HQ", EXPORTED_AT, "field.admin"),
+            r.importSitePackage(fileOf(bytes), code, false),
+        )
+        val copy = store.site(1)!!
+        assertEquals(listOf("R01", "R02"), copy.racks.map { it.name }.sorted())
+        assertEquals(listOf("pp-01", "sw-01", "sw-02"), copy.devices.map { it.name }.sorted())
+        assertEquals(listOf("192.0.2.10/24"), store.deviceAddresses(1, 1).map { it.address })
+        // sw-01 ge-0/0/1, cabled to the panel's front port F1, which maps to the uncabled R1.
+        assertEquals(
+            listOf("sw-01 ge-0/0/1", "Cable C-0001", "pp-01 F1 → R1"),
+            r.trace(1, PortKind.INTERFACE).map {
+                if (it is br.com.fieldcompanion.data.model.TraceStep.Endpoint) "${it.device.name} ${it.port}" else (it as br.com.fieldcompanion.data.model.TraceStep.Cable).label
+            },
+        )
+        assertEquals(listOf("Ground floor"), store.floorPlans().map { it.name })
+    }
+
     @Test fun planBackgroundsComeWithThePackage() = runBlocking {
         val bytes = export(background = true)
         val dir = File(temp.root, "plan-backgrounds")

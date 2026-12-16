@@ -5,6 +5,7 @@
 ### Added
 
 - Site packages, part 1 (#16): the encrypted package format (Tink streaming AES-256-GCM, gzip NDJSON of NetBox API objects, import code with the key and the file's SHA-256), the app's reader and `importSitePackage`, which checks the file, key, NetBox instance, expiry and data before saving through the download's staging and atomic swap. The Python writer for the NetBox plugin and cross-language test vectors; a CI job runs the Python tests. The export plugin and the import screen follow.
+- Site packages, part 2 (#16): the NetBox plugin `netbox_racktrail` (NetBox 4.5 to 4.7, optional netbox-map). **Export for RackTrail** on the site page and a `racktrail_export` management command read the site through NetBox's own REST API views as the exporting user, in one transaction, and show the import code once as a QR code; the key is never stored. Exporting needs add on *site package export*; every export is listed with its user, site, expiry and fingerprint, and files are deleted when they expire. CI runs the plugin's tests on NetBox 4.5, 4.6 and 4.7, and a package the plugin exported imports in the app's tests.
 
 ### Changed
 

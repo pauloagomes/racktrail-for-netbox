@@ -1,0 +1,46 @@
+{% extends 'generic/_base.html' %}
+
+{% block title %}Site package exports{% endblock %}
+
+{% block content %}
+<div class="card">
+  <div class="card-body">
+    <p class="text-muted">
+      Every RackTrail package exported from this NetBox. Keys are never stored. A file is deleted
+      when its package expires, or here.
+    </p>
+  </div>
+  <table class="table table-hover">
+    <thead>
+      <tr>
+        <th>Exported</th><th>Site</th><th>By</th><th>Expires</th><th>Size</th><th>Fingerprint</th><th>File</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for export in exports %}
+        <tr>
+          <td>{{ export.created|date:"SHORT_DATETIME_FORMAT" }}</td>
+          <td>{% if export.site %}<a href="{{ export.site.get_absolute_url }}">{{ export.site_name }}</a>{% else %}{{ export.site_name }}{% endif %}</td>
+          <td>{{ export.username }}</td>
+          <td>{{ export.expires_at|date:"SHORT_DATETIME_FORMAT" }}</td>
+          <td>{{ export.size|filesizeformat }}</td>
+          <td><code title="{{ export.fingerprint }}">{{ export.fingerprint|slice:":12" }}…</code></td>
+          <td>
+            {% if export.file_deleted %}
+              <span class="text-muted">Deleted</span>
+            {% else %}
+              <a href="{% url 'plugins:netbox_racktrail:export_download' file_id=export.file_id %}" class="btn btn-sm btn-outline-primary">Download</a>
+              <form method="post" action="{% url 'plugins:netbox_racktrail:export_delete_file' file_id=export.file_id %}" class="d-inline">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-sm btn-outline-danger">Delete file</button>
+              </form>
+            {% endif %}
+          </td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="7" class="text-muted">No exports yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

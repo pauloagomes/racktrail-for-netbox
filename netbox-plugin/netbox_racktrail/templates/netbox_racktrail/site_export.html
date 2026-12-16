@@ -1,0 +1,32 @@
+{% extends 'generic/_base.html' %}
+{% load form_helpers %}
+
+{% block title %}Export {{ object }} for RackTrail{% endblock %}
+
+{% block content %}
+<div class="row">
+  <div class="col col-md-8">
+    <div class="card">
+      <h2 class="card-header">Encrypted site package</h2>
+      <div class="card-body">
+        <p>
+          The package holds this site's locations, racks, devices, ports, cables and IP addresses
+          that your NetBox user can see{% if has_maps %}, and its floor plans{% endif %}.
+          Technicians import it in RackTrail while signed in to this NetBox, and then work offline.
+        </p>
+        <p>
+          The next page shows a QR code with the package's key. Anyone with both the file and the
+          code can read this site's inventory until the package expires, so
+          <strong>share them separately</strong>: never send the code next to the file.
+        </p>
+        <form method="post">
+          {% csrf_token %}
+          {% render_form form %}
+          <button type="submit" class="btn btn-primary">Export</button>
+          <a href="{{ object.get_absolute_url }}" class="btn btn-outline-secondary">Cancel</a>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

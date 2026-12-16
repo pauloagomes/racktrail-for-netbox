@@ -7,7 +7,7 @@ Two implementations share this format and are tested against each other:
 - `netbox-plugin/racktrail_package/format.py`: the writer used by the NetBox plugin, and a reference reader (Python, Google Tink).
 - `netbox/src/main/kotlin/.../SitePackage.kt`: the app's reader, and a writer for tests (Kotlin, Tink for Android).
 
-The test vectors in `netbox-plugin/tests/vectors/` hold the same records written by each side; each side's tests open both files.
+The test vectors in `netbox-plugin/tests/vectors/` hold the same records written by each side; each side's tests open both files. `netbox-v1` is a site the plugin exported from a real NetBox, which the app's tests import.
 
 ## File layout
 

@@ -207,6 +207,11 @@ class PackageWriter:
         # On an error the encrypting stream is left unclosed: its final segment is never written,
         # so the partial file fails authentication instead of reading as a shorter export.
 
+    @property
+    def counts(self) -> Dict[str, int]:
+        """Records written so far, by type (the ``end`` record's counts)."""
+        return dict(self._counts)
+
     def _advance(self, record_type: str) -> None:
         if record_type not in self._counts:
             raise PackageError(f"Unknown record type {record_type!r}")

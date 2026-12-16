@@ -1,0 +1,44 @@
+{% extends 'generic/_base.html' %}
+
+{% block title %}RackTrail package for {{ object }}{% endblock %}
+
+{% block content %}
+<div class="row">
+  <div class="col col-md-6">
+    <div class="card">
+      <h2 class="card-header">1. Download the file</h2>
+      <div class="card-body">
+        <p>
+          Valid until <strong>{{ export.expires_at|date:"SHORT_DATETIME_FORMAT" }}</strong>.
+          {{ export.size|filesizeformat }}. The file is encrypted and stays on this server until then.
+        </p>
+        <a href="{% url 'plugins:netbox_racktrail:export_download' file_id=export.file_id %}" class="btn btn-primary">
+          <i class="mdi mdi-download" aria-hidden="true"></i> Download package
+        </a>
+        {% if skipped_backgrounds %}
+          <p class="mt-3 text-muted">
+            {{ skipped_backgrounds }} floor plan background{{ skipped_backgrounds|pluralize }} left out:
+            the app takes PNG, JPEG or WebP images of at most 10 MiB.
+          </p>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+  <div class="col col-md-6">
+    <div class="card">
+      <h2 class="card-header">2. Scan the key in RackTrail</h2>
+      <div class="card-body text-center">
+        <div style="max-width: 320px; margin: 0 auto; background: #fff; padding: 8px;">{{ qr|safe }}</div>
+        <p class="mt-3">
+          This code is shown <strong>only now</strong>: NetBox doesn't keep the key. Scan it in the
+          app, and send the file another way, never together with this code.
+        </p>
+        <details class="text-start">
+          <summary>Show the code as text</summary>
+          <code class="user-select-all" style="word-break: break-all;">{{ import_code }}</code>
+        </details>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
