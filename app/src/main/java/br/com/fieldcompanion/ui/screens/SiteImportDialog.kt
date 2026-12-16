@@ -103,9 +103,11 @@ internal fun SiteImportDialog(model: SiteImportViewModel, onClose: () -> Unit) {
             },
             dismissButton = { OfflineSiteAction(R.string.cancel, close) },
             confirmButton = {
+                // FieldButton has no disabled look, so Import only turns primary once it can run.
+                val ready = state.file != null && state.hasCode
                 OfflineSiteAction(
                     R.string.site_import_import, onClick = { model.import(resolver) },
-                    enabled = state.file != null && state.hasCode, primary = true,
+                    enabled = ready, primary = ready,
                 )
             },
         )
