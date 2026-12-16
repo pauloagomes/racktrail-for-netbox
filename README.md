@@ -172,6 +172,8 @@ Open **Offline sites** from Account, Find or the offline card in Racks. Search t
 Use **Update all** to refresh saved sites one at a time. **Delete** and **Delete all** ask for confirmation and keep every item in the work list. In Account, **Download on Wi-Fi only** makes WorkManager require an unmetered connection for newly scheduled jobs.
 
 
+**Site packages (issue #16, in progress).** A site can also reach the phone as an encrypted package exported from NetBox, for phones that can't reach NetBox. `FieldRepository.importSitePackage` checks the file against its import code (key and SHA-256), the format, the NetBox instance of the session, the expiry and the data, then saves it through the download's own staging and atomic swap; any failure keeps the previous copy. The format is shared with the NetBox plugin's Python code and described in [docs/site-package-format.md](docs/site-package-format.md); cross-language test vectors live in `netbox-plugin/tests/vectors/`. The NetBox export plugin and the import screen come in follow-up pull requests.
+
 On-device data is accessed through the `LocalStore` interface (`core/.../data/local/LocalStore.kt`):
 
 | Method | Purpose |

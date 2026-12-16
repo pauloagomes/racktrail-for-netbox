@@ -30,3 +30,18 @@ jobs:
             core/build/reports/tests/
             netbox/build/reports/tests/
             app/build/reports/lint-results-debug.html
+
+  site-package-python:
+    # The NetBox side of site packages (issue #16): format tests and the cross-language vectors.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Tink
+        run: python -m pip install "tink>=1.10,<2"
+      - name: Format tests
+        working-directory: netbox-plugin
+        run: python -m unittest discover -s tests -t . -v

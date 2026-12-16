@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "racktrail-package"
+version = "0.1.0"
+description = "RackTrail for NetBox site package format (issue #16): writer and reference reader"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+# Tink: the same streaming AEAD as the app (tink-android).
+dependencies = ["tink>=1.10,<2"]
+
+[tool.setuptools]
+packages = ["racktrail_package"]

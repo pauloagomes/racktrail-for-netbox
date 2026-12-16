@@ -6,6 +6,10 @@ import br.com.fieldcompanion.data.model.DownloadEstimate
 import br.com.fieldcompanion.data.model.DownloadProgress
 import br.com.fieldcompanion.data.model.DownloadedSite
 import br.com.fieldcompanion.data.model.SiteRegion
+import br.com.fieldcompanion.data.model.SiteImportError
+import br.com.fieldcompanion.data.model.SiteImportResult
+import br.com.fieldcompanion.data.model.SitePackageFile
+import br.com.fieldcompanion.data.scan.SiteImportQrCode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -267,6 +271,26 @@ interface FieldRepository {
     fun refreshAll() {
         downloads.value.keys.sorted().forEach(::startDownload)
     }
+
+    /* ---------- site packages (issue #16) ---------- */
+
+    /**
+     * Imports a site package exported from NetBox as the site's offline copy, without reaching
+     * NetBox. Only with a session signed in to the instance the package came from; the copy then
+     * belongs to that session like a downloaded one (cleared at sign-out). [code] is the import QR
+     * code shown with the export. Checks, in order: the file's fingerprint against [code], the
+     * format, the key (authenticated encryption), the instance, the expiry, then the data with the
+     * same rules as a download. Writes go through the same staging and atomic swap: any failure
+     * keeps the previous copy and its sync time.
+     *
+     * The copy's sync time is the export time. When the phone already has a newer copy of the site,
+     * nothing is written ([SiteImportResult.OlderThanCopy]) unless [replaceNewerCopy].
+     */
+    suspend fun importSitePackage(
+        file: SitePackageFile,
+        code: SiteImportQrCode.Valid,
+        replaceNewerCopy: Boolean = false,
+    ): SiteImportResult = SiteImportResult.Refused(SiteImportError.NOT_SUPPORTED)
 
     /* ---------- work list (local only) ---------- */
 

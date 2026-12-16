@@ -1,5 +1,12 @@
 package br.com.fieldcompanion.netbox
 
+import br.com.fieldcompanion.data.local.PlanImageType
+import br.com.fieldcompanion.data.model.SiteImportError
+import br.com.fieldcompanion.data.model.SiteImportResult
+import br.com.fieldcompanion.data.model.SitePackageFile
+import br.com.fieldcompanion.data.scan.SiteImportQrCode
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import br.com.fieldcompanion.data.DownloadJobState
 import br.com.fieldcompanion.data.fieldResult
 import br.com.fieldcompanion.data.DownloadScheduler
@@ -30,6 +37,7 @@ import br.com.fieldcompanion.data.local.LocalStore
 import br.com.fieldcompanion.data.local.PlanImageFiles
 import br.com.fieldcompanion.data.local.PlanImageLimits
 import br.com.fieldcompanion.data.local.SiteSnapshot
+import br.com.fieldcompanion.data.local.SiteStaging
 import br.com.fieldcompanion.data.local.SnapshotIndex
 import br.com.fieldcompanion.data.local.StoredObject
 import br.com.fieldcompanion.data.local.StoredWorkList
@@ -132,6 +140,10 @@ class NetBoxFieldRepository(
     override val photoTechnician: StateFlow<String?> = MutableStateFlow(null),
     /** Tap-to-reconnect, driving [connection] (ConnectivityMonitor.checkNow in the app). */
     override val connectionRetry: br.com.fieldcompanion.data.ConnectionRetry? = null,
+    /** Size limits of an imported site package. */
+    private val packageLimits: SitePackageLimits = SitePackageLimits(),
+    /** Where a site package file is read and decrypted. */
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : FieldRepository, SiteDownloadRunner {
 
     init {
@@ -742,20 +754,17 @@ class NetBoxFieldRepository(
         val written = mutableListOf<String>()
         val snapshot = try {
             progress(siteId, DownloadStage.LOCATIONS, 0, counts.locations.toLong())
-            val locations = all("dcim/locations/", bySite + fields(LOCATION_FIELDS), LocationDto.serializer(), pageSize = downloadPageSize)
-                .filter { it.site == null || it.site.id == siteId }.distinctBy { it.id }
-            val locationIds = locations.map { it.id }.toSet()
-            val siteLocations = locations.map { SiteLocation(it.id, clip(it.name), it.parent?.id?.takeIf { p -> p in locationIds }) }
+            val siteLocations = siteLocations(siteId, all("dcim/locations/", bySite + fields(LOCATION_FIELDS), LocationDto.serializer(), pageSize = downloadPageSize))
+            val locationIds = siteLocations.map { it.id }.toSet()
 
             progress(siteId, DownloadStage.RACKS, 0, counts.racks.toLong())
-            val racks = all("dcim/racks/", bySite + fields(RACK_FIELDS), RackDto.serializer(), pageSize = downloadPageSize)
-                .filter { it.site.id == siteId }.map { rack(it).copy(locationId = it.location?.id?.takeIf { l -> l in locationIds }) }
+            val racks = siteRacks(siteId, all("dcim/racks/", bySite + fields(RACK_FIELDS), RackDto.serializer(), pageSize = downloadPageSize), locationIds)
 
             progress(siteId, DownloadStage.DEVICES, 0, counts.devices.toLong())
             val deviceDtos = all("dcim/devices/", bySite + fields(DEVICE_FIELDS), DeviceDto.serializer(), pageSize = downloadPageSize)
                 .filter { it.site.id == siteId }
-            val dtoById = deviceDtos.associateBy { it.id }
-            val devices = devices(deviceDtos).map { d -> d.copy(locationId = dtoById[d.id]?.location?.id?.takeIf { it in locationIds }) }
+            loadTypeHeights(deviceDtos)
+            val devices = siteDevices(siteId, deviceDtos, locationIds, typeHeights::get)
             val deviceIds = devices.map { it.id }.toSet()
 
             // Ports and their mappings, page by page; the commit checks that every mapping joins
@@ -775,38 +784,14 @@ class NetBoxFieldRepository(
                 forEachPage("dcim/${kind.apiPath}/", bySite + fields(portFields(kind)), PortDto.serializer(), siteId, stage, total) { page ->
                     // Nested objects count too: a page of ports with huge peer lists can't slip past the budget.
                     countNested(page.sumOf { it.linkPeers.size + (it.connectedEndpoints?.size ?: 0) + it.rearPorts.size })
-                    val mine = page.filter { it.device?.id in deviceIds }
-                    staging.addPorts(mine.map { dto ->
-                        val port = port(dto, kind)
-                        StoredPort(
-                            dto.id, kind, dto.device!!.id, clip(dto.name), index++,
-                            cableId = dto.cable?.id, cableEnd = dto.cableEnd?.takeIf { it == "A" || it == "B" },
-                            peerLabel = port.peerLabel?.let(::clip), viaLabel = port.viaLabel?.let(::clip),
-                        )
-                    })
-                    if (kind == PortKind.FRONT_PORT) {
-                        staging.addPortMappings(mine.flatMap { dto ->
-                            dto.rearPorts.map { PortMapping(dto.id, it.position, it.rearPort, it.rearPortPosition) }
-                        }.distinct())
-                    }
+                    index = stagePorts(staging, kind, page, deviceIds, index)
                 }
             }
 
             progress(siteId, DownloadStage.CABLES, 0, counts.cables.toLong())
             forEachPage("dcim/cables/", bySite + fields(CABLE_FIELDS), FullCableDto.serializer(), siteId, DownloadStage.CABLES, counts.cables.toLong()) { page ->
                 countNested(page.sumOf { it.aTerminations.size + it.bTerminations.size })
-                val cables = page.distinctBy { it.id }
-                staging.addCables(
-                    cables.map {
-                        StoredCable(
-                            it.id, it.label?.let(::clip), it.type?.let(::clip), it.color?.take(6), it.length,
-                            choiceValue(it.lengthUnit)?.let(::clip), it.description?.let(::clip),
-                        )
-                    },
-                    cables.flatMap { c ->
-                        c.aTerminations.map { termination(c.id, "A", it) } + c.bTerminations.map { termination(c.id, "B", it) }
-                    },
-                )
+                stageCables(staging, page)
             }
 
             // IPs go straight to staging; the commit derives the search IPs from them.
@@ -814,15 +799,7 @@ class NetBoxFieldRepository(
             var ipDone = 0L
             for (chunk in deviceIds.sorted().chunked(IDS_PER_REQUEST)) {
                 forEachPage("ipam/ip-addresses/", chunk.map { "device_id" to it.toString() } + fields(IP_FIELDS), IpAddressDto.serializer(), siteId, null, null) { page ->
-                    val rows = page.filter { ip ->
-                        ip.id > 0 && ip.assignedObjectType == "dcim.interface" && ip.assignedObject?.device?.id in deviceIds
-                    }.map { ip ->
-                        SiteIpAddress(
-                            ip.id, ip.assignedObject!!.device!!.id, ip.assignedObject.id, clip(ip.address, MAX_ADDRESS_CHARS),
-                            ip.vrf?.id, ip.vrf?.label?.let(::clip), ip.dnsName?.takeIf { it.isNotBlank() }?.let(::clip),
-                        )
-                    }
-                    staging.addIpAddresses(rows)
+                    staging.addIpAddresses(siteIpRows(page, deviceIds))
                     ipDone += page.size
                     progress(siteId, DownloadStage.IP_ADDRESSES, ipDone, maxOf(ipDone, counts.ipAddresses.toLong()))
                 }
@@ -837,13 +814,8 @@ class NetBoxFieldRepository(
                 }
             }
             val files = plans.mapNotNull { p -> (p.background as? PlanBackground.Image)?.let { p.id to it.source } }.toMap()
-            SiteSnapshot(site, clock(), devices, emptyMap(), racks, plans, tiles, files, siteLocations).also {
-                try {
-                    it.validate()
-                } catch (_: IllegalArgumentException) {
-                    throw FieldError.Server() // inconsistent answer, e.g. the inventory changed mid-download
-                }
-            }
+            // An inconsistent answer (e.g. the inventory changed mid-download) is a server error.
+            validated(SiteSnapshot(site, clock(), devices, emptyMap(), racks, plans, tiles, files, siteLocations))
         } catch (e: Throwable) {
             // Before the commit: nothing refers to the staged rows or the new images, so they go.
             withContext(NonCancellable) {
@@ -853,6 +825,85 @@ class NetBoxFieldRepository(
             throw e
         }
         progress(siteId, DownloadStage.SAVING)
+        val saved = publish(siteId, staging, snapshot, written)
+        return DownloadEvent.Completed(siteId, saved.syncedAtMillis)
+    }
+
+    /* ---------- one site copy: shared by downloads and package imports ---------- */
+
+    private fun siteLocations(siteId: Long, dtos: List<LocationDto>): List<SiteLocation> {
+        val locations = dtos.filter { it.site == null || it.site.id == siteId }.distinctBy { it.id }
+        val ids = locations.map { it.id }.toSet()
+        return locations.map { SiteLocation(it.id, clip(it.name), it.parent?.id?.takeIf { p -> p in ids }) }
+    }
+
+    private fun siteRacks(siteId: Long, dtos: List<RackDto>, locationIds: Set<Long>): List<Rack> =
+        dtos.filter { it.site.id == siteId }.map { rack(it).copy(locationId = it.location?.id?.takeIf { l -> l in locationIds }) }
+
+    private fun siteDevices(siteId: Long, dtos: List<DeviceDto>, locationIds: Set<Long>, heightOf: (Long) -> Double?): List<Device> {
+        val mine = dtos.filter { it.site.id == siteId }
+        val byId = mine.associateBy { it.id }
+        return mapDevices(mine, heightOf).map { d -> d.copy(locationId = byId[d.id]?.location?.id?.takeIf { it in locationIds }) }
+    }
+
+    /** Stages one page of ports of [kind] (and a front port's rear mappings); returns the next index. */
+    private suspend fun stagePorts(staging: SiteStaging, kind: PortKind, page: List<PortDto>, deviceIds: Set<Long>, firstIndex: Int): Int {
+        var index = firstIndex
+        val mine = page.filter { it.device?.id in deviceIds }
+        staging.addPorts(mine.map { dto ->
+            val port = port(dto, kind)
+            StoredPort(
+                dto.id, kind, dto.device!!.id, clip(dto.name), index++,
+                cableId = dto.cable?.id, cableEnd = dto.cableEnd?.takeIf { it == "A" || it == "B" },
+                peerLabel = port.peerLabel?.let(::clip), viaLabel = port.viaLabel?.let(::clip),
+            )
+        })
+        if (kind == PortKind.FRONT_PORT) {
+            staging.addPortMappings(mine.flatMap { dto ->
+                dto.rearPorts.map { PortMapping(dto.id, it.position, it.rearPort, it.rearPortPosition) }
+            }.distinct())
+        }
+        return index
+    }
+
+    private suspend fun stageCables(staging: SiteStaging, page: List<FullCableDto>) {
+        val cables = page.distinctBy { it.id }
+        staging.addCables(
+            cables.map {
+                StoredCable(
+                    it.id, it.label?.let(::clip), it.type?.let(::clip), it.color?.take(6), it.length,
+                    choiceValue(it.lengthUnit)?.let(::clip), it.description?.let(::clip),
+                )
+            },
+            cables.flatMap { c ->
+                c.aTerminations.map { termination(c.id, "A", it) } + c.bTerminations.map { termination(c.id, "B", it) }
+            },
+        )
+    }
+
+    private fun siteIpRows(page: List<IpAddressDto>, deviceIds: Set<Long>): List<SiteIpAddress> = page.filter { ip ->
+        ip.id > 0 && ip.assignedObjectType == "dcim.interface" && ip.assignedObject?.device?.id in deviceIds
+    }.map { ip ->
+        SiteIpAddress(
+            ip.id, ip.assignedObject!!.device!!.id, ip.assignedObject.id, clip(ip.address, MAX_ADDRESS_CHARS),
+            ip.vrf?.id, ip.vrf?.label?.let(::clip), ip.dnsName?.takeIf { it.isNotBlank() }?.let(::clip),
+        )
+    }
+
+    /** [snapshot], or [FieldError.Server] when it doesn't hold together. */
+    private fun validated(snapshot: SiteSnapshot): SiteSnapshot = snapshot.also {
+        try {
+            it.validate()
+        } catch (_: IllegalArgumentException) {
+            throw FieldError.Server()
+        }
+    }
+
+    /**
+     * The atomic swap of a staged copy, then memory follows the store. A failure leaves the
+     * previous copy; new image files ([written]) that no saved copy refers to are deleted.
+     */
+    private suspend fun publish(siteId: Long, staging: SiteStaging, snapshot: SiteSnapshot, written: List<String>): SiteDownload {
         try {
             try {
                 staging.commit(snapshot)
@@ -872,8 +923,7 @@ class NetBoxFieldRepository(
             throw e
         }
         // Published: memory follows it even if the caller is cancelled right now.
-        val saved = withContext(NonCancellable) { syncPublished(siteId) } ?: throw FieldError.Server()
-        return DownloadEvent.Completed(siteId, saved.syncedAtMillis)
+        return withContext(NonCancellable) { syncPublished(siteId) } ?: throw FieldError.Server()
     }
 
     /** Nested objects of a page (peers, terminations, mappings) against the download's item budget. */
@@ -1092,6 +1142,198 @@ class NetBoxFieldRepository(
         runCatching { files.reconcile(referenced) } // removing orphans stays best-effort
     }
 
+    /* ---------- site packages (issue #16) ---------- */
+
+    /**
+     * Imports a site package exported by the RackTrail NetBox plugin (docs/site-package-format.md).
+     * Every check runs before anything is written: the file's SHA-256 against the import code, the
+     * format, the key (authenticated encryption), the NetBox instance of this session, the expiry
+     * and the data itself. Records go through the same mapping and staging as a download and end in
+     * the same atomic swap, so a refused or broken package leaves the previous copy untouched. No
+     * network is needed. The copy's sync time is the export time.
+     */
+    override suspend fun importSitePackage(
+        file: SitePackageFile,
+        code: SiteImportQrCode.Valid,
+        replaceNewerCopy: Boolean,
+    ): SiteImportResult {
+        loaded.await()
+        return try {
+            withContext(ioDispatcher) {
+                val (fingerprint, size) = try {
+                    file.open().use { SitePackageFormat.fingerprint(it, packageLimits.maxFileBytes) }
+                } catch (e: SitePackageException) {
+                    throw e
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    throw SitePackageException(SiteImportError.READ_FAILED)
+                }
+                if (fingerprint != code.fingerprint) throw SitePackageException(SiteImportError.WRONG_FILE)
+                val input = try {
+                    file.open()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    throw SitePackageException(SiteImportError.READ_FAILED)
+                }
+                SitePackageReader(input, code.key(), packageLimits).use { reader ->
+                    importPackage(reader, size, replaceNewerCopy)
+                }
+            }
+        } catch (e: SitePackageException) {
+            SiteImportResult.Refused(e.error)
+        } catch (e: OutOfSpace) {
+            SiteImportResult.NotEnoughSpace(e.needed, e.free ?: 0, freeSpaceKnown = e.free != null)
+        } catch (_: FieldError.Server) {
+            SiteImportResult.Refused(SiteImportError.INVALID_DATA) // the mapping refused a value (Geometry, links)
+        } catch (_: IllegalArgumentException) {
+            SiteImportResult.Refused(SiteImportError.INVALID_DATA)
+        }
+    }
+
+    private suspend fun importPackage(reader: SitePackageReader, fileBytes: Long, replaceNewerCopy: Boolean): SiteImportResult {
+        val header = reader.header
+        val siteId = header.siteId
+        val instance = runCatching { NetBoxClient.normalizeUrl(header.instanceUrl) }.getOrNull()
+        if (instance != client.serverUrl) throw SitePackageException(SiteImportError.OTHER_INSTANCE)
+        if (clock() >= header.expiresAtMillis) throw SitePackageException(SiteImportError.EXPIRED)
+
+        return downloadLock.withLock {
+            val copy = _downloads.value[siteId]
+            if (copy != null && copy.syncedAtMillis > header.exportedAtMillis && !replaceNewerCopy) {
+                return@withLock SiteImportResult.OlderThanCopy(siteId, header.siteName, header.exportedAtMillis, copy.syncedAtMillis)
+            }
+            // The body is compressed: its rows and images take a few times the file's size. The same
+            // rule as a download (twice that, plus the reserve), checked again as rows are written.
+            val estimated = runCatching { Math.multiplyExact(fileBytes, PACKAGE_EXPANSION) }.getOrDefault(Long.MAX_VALUE)
+            val free = runCatching { store.freeBytes() }.getOrNull()
+            if (!DownloadSpace.fits(estimated, free)) throw OutOfSpace(DownloadSpace.requiredFreeBytes(estimated), free)
+            reconcileImages(strict = true)
+
+            val staging = store.stageSite(siteId)
+            val written = mutableListOf<String>()
+            val snapshot = try {
+                readPackage(reader, siteId, staging, written)
+            } catch (e: Throwable) {
+                withContext(NonCancellable) {
+                    runCatching { staging.abort() }
+                    planImages?.delete(written)
+                }
+                throw e
+            }
+            publish(siteId, staging, snapshot, written)
+            SiteImportResult.Imported(siteId, header.siteName, header.exportedAtMillis, header.exportedBy)
+        }
+    }
+
+    /** Streams the records into [staging]; returns the light snapshot once the package is complete. */
+    private suspend fun readPackage(reader: SitePackageReader, siteId: Long, staging: SiteStaging, written: MutableList<String>): SiteSnapshot {
+        var siteDto: SiteDto? = null
+        val locationDtos = mutableListOf<LocationDto>()
+        val rackDtos = mutableListOf<RackDto>()
+        val heights = HashMap<Long, Double>()
+        val deviceDtos = mutableListOf<DeviceDto>()
+        val planDtos = mutableListOf<FloorPlanDto>()
+        val tileDtos = mutableListOf<TileDto>()
+        val backgrounds = HashMap<Long, String>()
+
+        // Light objects (site to devices) are kept in memory, as in a download; they are mapped when
+        // the first port arrives, since ports, cables and IPs are filtered by the copy's devices.
+        var light: Triple<List<SiteLocation>, List<Rack>, List<Device>>? = null
+        fun light() = light ?: run {
+            val locations = siteLocations(siteId, locationDtos)
+            val locationIds = locations.map { it.id }.toSet()
+            Triple(locations, siteRacks(siteId, rackDtos, locationIds), siteDevices(siteId, deviceDtos, locationIds, heights::get))
+                .also { light = it }
+        }
+        val deviceIds by lazy { light().third.map { it.id }.toSet() }
+
+        val portIndex = IntArray(PortKind.entries.size)
+        var batchType: String? = null
+        val batch = mutableListOf<JsonObject>()
+        var sinceCheck = 0
+
+        suspend fun flush() {
+            val type = batchType ?: return
+            val rows = batch.toList()
+            batch.clear()
+            when (type) {
+                "interface", "front_port", "rear_port" -> {
+                    val kind = when (type) {
+                        "interface" -> PortKind.INTERFACE
+                        "front_port" -> PortKind.FRONT_PORT
+                        else -> PortKind.REAR_PORT
+                    }
+                    val page = rows.map { decodeOrServer(PortDto.serializer(), it) }
+                    portIndex[kind.ordinal] = stagePorts(staging, kind, page, deviceIds, portIndex[kind.ordinal])
+                }
+                "cable" -> stageCables(staging, rows.map { decodeOrServer(FullCableDto.serializer(), it) })
+                "ip_address" -> staging.addIpAddresses(siteIpRows(rows.map { decodeOrServer(IpAddressDto.serializer(), it) }, deviceIds))
+            }
+            ensureReserve()
+        }
+
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val record = reader.next()
+            if (record is SitePackageRecord.Object && record.type != batchType) {
+                flush()
+                batchType = record.type
+            } else if (record !is SitePackageRecord.Object) {
+                flush()
+                batchType = null
+            }
+            when (record) {
+                null -> break
+                is SitePackageRecord.Background -> {
+                    if (record.floorPlanId !in planDtos.map { it.id } || record.floorPlanId in backgrounds) {
+                        throw SitePackageException(SiteImportError.INVALID_DATA)
+                    }
+                    val files = planImages ?: continue
+                    // As a download: a background that is not an accepted image is left out (the map draws its grid).
+                    val type = PlanImageType.fromMimeType(record.contentType)?.takeIf { it.matches(record.bytes) } ?: continue
+                    if (record.bytes.size > maxImageBytes || !PlanImageLimits.accepts(type, record.bytes)) continue
+                    ensureRoomFor(files.storedSize(record.bytes.size.toLong()))
+                    backgrounds[record.floorPlanId] = files.save(siteId, record.floorPlanId, type, record.bytes).also { written += it }
+                }
+                is SitePackageRecord.Object -> {
+                    val obj = record.obj
+                    when (record.type) {
+                        "site" -> {
+                            if (siteDto != null) throw SitePackageException(SiteImportError.INVALID_DATA)
+                            siteDto = decodeOrServer(SiteDto.serializer(), obj)
+                        }
+                        "location" -> locationDtos += decodeOrServer(LocationDto.serializer(), obj)
+                        "rack" -> rackDtos += decodeOrServer(RackDto.serializer(), obj)
+                        "device_type" -> decodeOrServer(DeviceTypeDto.serializer(), obj).let { heights[it.id] = it.uHeight }
+                        "device" -> deviceDtos += decodeOrServer(DeviceDto.serializer(), obj)
+                        "floorplan" -> planDtos += decodeOrServer(FloorPlanDto.serializer(), obj)
+                        "floorplan_tile" -> tileDtos += decodeOrServer(TileDto.serializer(), obj)
+                        else -> {
+                            batch += obj
+                            if (batch.size >= downloadPageSize) flush()
+                        }
+                    }
+                    if (++sinceCheck >= downloadPageSize) {
+                        sinceCheck = 0
+                        ensureReserve()
+                    }
+                }
+            }
+        }
+
+        val site = siteDto?.takeIf { it.id == siteId } ?: throw SitePackageException(SiteImportError.INVALID_DATA)
+        val (locations, racks, devices) = light()
+        val plans = planDtos.filter { it.site.id == siteId }.distinctBy { it.id }.map { dto ->
+            floorPlan(dto).copy(background = backgrounds[dto.id]?.let { PlanBackground.Image(it) })
+        }
+        val planIds = plans.map { it.id }.toSet()
+        val tiles = tileDtos.distinctBy { it.id }.map(::tile).filter { it.floorPlanId in planIds }
+        val files = backgrounds.filterKeys { it in planIds }
+        return validated(SiteSnapshot(site(site), reader.header.exportedAtMillis, devices, emptyMap(), racks, plans, tiles, files, locations))
+    }
+
     /* ---------- work list (local only) ---------- */
 
     override fun addToWorkList(item: DeviceListItem) = work.add(item)
@@ -1239,14 +1481,23 @@ class NetBoxFieldRepository(
 
     /** Maps devices, reading the heights of device types not seen yet (`dcim/device-types/?id=`). */
     private suspend fun devices(dtos: List<DeviceDto>): List<Device> {
+        loadTypeHeights(dtos)
+        return mapDevices(dtos, typeHeights::get)
+    }
+
+    private suspend fun loadTypeHeights(dtos: List<DeviceDto>) {
         val missing = dtos.mapNotNull { it.deviceType?.id }.distinct().filter { !typeHeights.containsKey(it) }
         missing.chunked(IDS_PER_REQUEST).forEach { chunk ->
             all("dcim/device-types/", chunk.map { "id" to it.toString() }, DeviceTypeDto.serializer())
                 .forEach { typeHeights[it.id] = it.uHeight }
         }
-        return dtos.distinctBy { it.id }.map { d ->
+    }
+
+    /** Devices from their API objects; [heightOf] gives a device type's height in U (unknown: 1). */
+    private fun mapDevices(dtos: List<DeviceDto>, heightOf: (Long) -> Double?): List<Device> =
+        dtos.distinctBy { it.id }.map { d ->
             val position = d.position?.let { floor(it).toInt() }
-            val height = ceil(d.deviceType?.id?.let { typeHeights[it] } ?: 1.0).toInt()
+            val height = ceil(d.deviceType?.id?.let(heightOf) ?: 1.0).toInt()
             if (!Geometry.deviceOk(position, height.coerceAtLeast(if (position != null) 1 else 0))) throw FieldError.Server()
             Device(
                 id = d.id,
@@ -1266,7 +1517,6 @@ class NetBoxFieldRepository(
                 assetTag = d.assetTag?.takeIf { it.isNotBlank() },
             )
         }
-    }
 
     /** Online list rows. The own-tile plan name needs the plugin's tiles, so it is left out here. */
     private suspend fun listItems(dtos: List<DeviceDto>): List<DeviceListItem> {
@@ -1367,14 +1617,14 @@ class NetBoxFieldRepository(
          * NetBox 4.x `?fields=` (netbox/api/viewsets: requested_fields): each list sends only what
          * the copy keeps. Unknown names are ignored by NetBox, so an older field set never fails.
          */
-        private const val LOCATION_FIELDS = "id,name,site,parent"
-        private const val RACK_FIELDS = "id,name,site,u_height,location"
-        private const val DEVICE_FIELDS = "id,name,display,role,device_type,site,rack,position,face,primary_ip,asset_tag,location"
-        private const val PORT_FIELDS = "id,name,device,cable,cable_end,link_peers,link_peers_type"
-        private const val CABLE_FIELDS = "id,label,type,color,length,length_unit,description,a_terminations,b_terminations"
-        private const val IP_FIELDS = "id,address,vrf,dns_name,assigned_object_type,assigned_object_id,assigned_object"
+        internal const val LOCATION_FIELDS = "id,name,site,parent"
+        internal const val RACK_FIELDS = "id,name,site,u_height,location"
+        internal const val DEVICE_FIELDS = "id,name,display,role,device_type,site,rack,position,face,primary_ip,asset_tag,location"
+        internal const val PORT_FIELDS = "id,name,device,cable,cable_end,link_peers,link_peers_type"
+        internal const val CABLE_FIELDS = "id,label,type,color,length,length_unit,description,a_terminations,b_terminations"
+        internal const val IP_FIELDS = "id,address,vrf,dns_name,assigned_object_type,assigned_object_id,assigned_object"
 
-        private fun portFields(kind: PortKind) = when (kind) {
+        internal fun portFields(kind: PortKind) = when (kind) {
             PortKind.INTERFACE -> "$PORT_FIELDS,connected_endpoints"
             PortKind.FRONT_PORT -> "$PORT_FIELDS,rear_ports"
             PortKind.REAR_PORT -> PORT_FIELDS
@@ -1385,6 +1635,8 @@ class NetBoxFieldRepository(
         /** Longest free text kept per field (names, labels, descriptions, DNS names): longer is cut. */
         const val MAX_TEXT_CHARS = 1024
         private const val MAX_ADDRESS_CHARS = 64
+        /** Space a package's rows and images take on the phone, per byte of the (compressed) file. */
+        private const val PACKAGE_EXPANSION = 4L
 
         internal fun clip(text: String, max: Int = MAX_TEXT_CHARS) = if (text.length <= max) text else text.take(max)
 

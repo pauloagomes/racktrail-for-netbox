@@ -128,6 +128,8 @@ Before downloading, the app shows an estimate built from NetBox's `count` (`?lim
 
 Allow **Update** while connected and **Delete** for a saved copy. Replace each site's saved data only after its entire refresh completes. If a refresh fails, keep the previous complete copy and its recorded sync time. Keep the downloaded inventory encrypted in app-private storage and clear it on sign-out. Confirm the company's retention and mobile-device requirements before storing production data.
 
+**Site packages (issue #16, in progress).** Where a phone can't reach NetBox (an isolated network, a site without coverage), an administrator exports one site from NetBox as an encrypted package and hands it over with an import code (a QR code with the package's key and the file's SHA-256). The app imports it without a connection, but only while signed in to the same NetBox instance; the package expires after 7 days by default, 30 at most. The import checks everything before writing, uses the download's own mapping and atomic swap, and records the export time as the copy's sync time. Format and checks: [site-package-format.md](site-package-format.md). The app-side reader and import are done; the NetBox export plugin and the import screen follow.
+
 **Offline sites management (issue #4).** Account, Find and the offline card on Racks open the same management screen. The online catalog is paginated and filtered by name or region. A saved copy is shown with its sync time, size and inventory counts. Download confirmation shows size and time estimates and available space. Updating or deleting one or all copies asks for confirmation. Deleting copies keeps the work list. Jobs show per-site stage and percentage with Cancel, and Account can require an unmetered connection for newly queued work.
 
 ## 9. Ping and diagnostics
@@ -183,7 +185,7 @@ Before upload, a preview shows the photo with an identification stamp: a semi-tr
 5. What authentication method and device-management requirements does the company require for Android access?
 6. What is the representative real-world trace path (for example, IP → router interface → patch panel → rack)?
 
-7. Which sites should be included in the offline pilot, and how long may a downloaded copy be kept on the phone?
+7. Which sites should be included in the offline pilot, and how long may a downloaded copy be kept on the phone? Site packages (issue #16) expire after 7 days by default and 30 at most; the copy imported from one is kept like a downloaded copy.
 
 ## 13. Suggested implementation sequence
 
