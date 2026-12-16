@@ -142,8 +142,8 @@ internal fun PhoneRegistrationContent(state: PhoneRegistrationState, onClose: ()
                         } catch (_: ActivityNotFoundException) {
                             context.startActivity(Intent(Settings.ACTION_SETTINGS))
                         }
-                    })
-                    OfflineSiteAction(R.string.phone_register_check_again, onClick = onRetry, primary = true)
+                    }, primary = true)
+                    OfflineSiteAction(R.string.phone_register_check_again, onClick = onRetry)
                 }
                 PhoneRegistrationState.Failed -> {
                     Text(stringResource(R.string.phone_register_failed), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = Field.colors.hot)

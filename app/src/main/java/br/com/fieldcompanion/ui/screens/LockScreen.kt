@@ -12,6 +12,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.Composable
@@ -44,11 +45,11 @@ internal fun LockScreen(noScreenLock: Boolean, busy: Boolean, onUnlock: () -> Un
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(Icons.Filled.Lock, contentDescription = null, tint = Field.colors.muted)
-        Text(stringResource(R.string.lock_title), style = MaterialTheme.typography.headlineSmall)
+        Text(stringResource(R.string.lock_title), style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
         if (noScreenLock) {
-            Text(stringResource(R.string.lock_no_screen_lock), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = Field.colors.hot)
+            Text(stringResource(R.string.lock_no_screen_lock), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = Field.colors.hot, textAlign = TextAlign.Center)
         } else {
-            Text(stringResource(R.string.lock_text))
+            Text(stringResource(R.string.lock_text), textAlign = TextAlign.Center)
             OfflineSiteAction(R.string.lock_unlock, onClick = onUnlock, enabled = !busy, primary = true)
         }
         TextButton(onClick = { confirmLeave = true }, enabled = !busy) { Text(leave) }
