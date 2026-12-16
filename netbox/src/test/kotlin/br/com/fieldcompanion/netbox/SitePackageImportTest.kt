@@ -242,6 +242,23 @@ class SitePackageImportTest {
         assertKept(r, store)
     }
 
+    @Test fun aRefusedFileIsClosed() = runBlocking {
+        val bytes = export()
+        val (r, _) = withCopy()
+        var opened = 0
+        var closed = 0
+        val file = SitePackageFile {
+            opened++
+            object : java.io.FilterInputStream(ByteArrayInputStream(bytes)) {
+                override fun close() { closed++; super.close() }
+            }
+        }
+        val wrongKey = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        assertEquals(SiteImportResult.Refused(SiteImportError.UNREADABLE), r.importSitePackage(file, codeFor(bytes, wrongKey), false))
+        assertEquals(2, opened)
+        assertTrue(closed >= opened)
+    }
+
     @Test fun aChangedOrCutFileIsRefused() = runBlocking {
         val bytes = export()
         for (at in listOf(SitePackageFormat.MAGIC.size + 3, bytes.size / 2, bytes.size - 1)) {

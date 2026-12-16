@@ -1177,8 +1177,11 @@ class NetBoxFieldRepository(
                 } catch (_: Exception) {
                     throw SitePackageException(SiteImportError.READ_FAILED)
                 }
-                SitePackageReader(input, code.key(), packageLimits).use { reader ->
-                    importPackage(reader, size, replaceNewerCopy)
+                // The outer use closes the file even when the reader refuses the header.
+                input.use {
+                    SitePackageReader(it, code.key(), packageLimits).use { reader ->
+                        importPackage(reader, size, replaceNewerCopy)
+                    }
                 }
             }
         } catch (e: SitePackageException) {
