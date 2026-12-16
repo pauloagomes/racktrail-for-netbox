@@ -26,14 +26,6 @@ jobs:
       # *_compare.png images are in the "screenshots" artifact.
       - name: App unit tests and screenshots
         run: ./gradlew --no-daemon :app:verifyRoborazziDebug
-      # TEMPORARY (removed in the next commit): prints the changed screenshots into the log.
-      - name: Print changed screenshots
-        if: failure()
-        run: |
-          find app/build/outputs/roborazzi -name '*.png' | sort
-          for f in $(find app/build/outputs/roborazzi -name '*.png' ! -name '*_compare.png' | sort); do
-            echo "BEGIN-PNG $f"; base64 -w 4000 "$f"; echo "END-PNG"
-          done
       # Room writes the schema JSON while compiling: a difference means app/schemas was not updated
       # with the entities (or the other way round).
       - name: Room schemas match the entities
