@@ -4,7 +4,7 @@
 
 ### Added
 
-- Site packages, part 1 (#16): the encrypted package format (Tink streaming AES-256-GCM, gzip NDJSON of NetBox API objects, import code with the key and the file's SHA-256), the app's reader and `importSitePackage`, which checks the file, key, NetBox instance, expiry and data before saving through the download's staging and atomic swap. The Python writer for the NetBox plugin and cross-language test vectors; a CI job runs the Python tests. The export plugin and the import screen follow.
+- Site packages, part 1 (#16): the encrypted package format (Tink streaming AES-256-GCM, gzip NDJSON of NetBox API objects, the package key wrapped with RSA-OAEP for each registered phone it is for), phone ids, fingerprints and registration codes, the app's reader and `importSitePackage`, which checks that the package is for this phone, the encryption, NetBox instance, expiry and data before saving through the download's staging and atomic swap. The Python writer for the NetBox plugin and cross-language test vectors; a CI job runs the Python tests. The export plugin and the import screen follow.
 
 ### Changed
 

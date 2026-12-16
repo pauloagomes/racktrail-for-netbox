@@ -3,8 +3,8 @@ package br.com.fieldcompanion.netbox
 import br.com.fieldcompanion.data.local.PlanImageType
 import br.com.fieldcompanion.data.model.SiteImportError
 import br.com.fieldcompanion.data.model.SiteImportResult
+import br.com.fieldcompanion.data.model.PhoneKey
 import br.com.fieldcompanion.data.model.SitePackageFile
-import br.com.fieldcompanion.data.scan.SiteImportQrCode
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import br.com.fieldcompanion.data.DownloadJobState
@@ -142,6 +142,8 @@ class NetBoxFieldRepository(
     override val connectionRetry: br.com.fieldcompanion.data.ConnectionRetry? = null,
     /** Size limits of an imported site package. */
     private val packageLimits: SitePackageLimits = SitePackageLimits(),
+    /** This phone's key for site packages; null until the phone made one (registration screen). */
+    private val phoneKey: () -> PhoneKey? = { null },
     /** Where a site package file is read and decrypted. */
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : FieldRepository, SiteDownloadRunner {
@@ -1146,22 +1148,23 @@ class NetBoxFieldRepository(
 
     /**
      * Imports a site package exported by the RackTrail NetBox plugin (docs/site-package-format.md).
-     * Every check runs before anything is written: the file's SHA-256 against the import code, the
-     * format, the key (authenticated encryption), the NetBox instance of this session, the expiry
-     * and the data itself. Records go through the same mapping and staging as a download and end in
+     * Every check runs before anything is written: the format, that the package lists this phone,
+     * the key (unwrapped by [phoneKey], then authenticated encryption), the NetBox instance of this
+     * session, the expiry and the data itself. Records go through the same mapping and staging as a download and end in
      * the same atomic swap, so a refused or broken package leaves the previous copy untouched. No
      * network is needed. The copy's sync time is the export time.
      */
     override suspend fun importSitePackage(
         file: SitePackageFile,
-        code: SiteImportQrCode.Valid,
         replaceNewerCopy: Boolean,
     ): SiteImportResult {
         loaded.await()
         return try {
             withContext(ioDispatcher) {
-                val (fingerprint, size) = try {
-                    file.open().use { SitePackageFormat.fingerprint(it, packageLimits.maxFileBytes) }
+                val key = phoneKey() ?: throw SitePackageException(SiteImportError.PHONE_NOT_SET_UP)
+                // A first pass measures the file (the space check needs it), stopping past the limit.
+                val size = try {
+                    file.open().use { SitePackageFormat.size(it, packageLimits.maxFileBytes) }
                 } catch (e: SitePackageException) {
                     throw e
                 } catch (e: CancellationException) {
@@ -1169,7 +1172,6 @@ class NetBoxFieldRepository(
                 } catch (_: Exception) {
                     throw SitePackageException(SiteImportError.READ_FAILED)
                 }
-                if (fingerprint != code.fingerprint) throw SitePackageException(SiteImportError.WRONG_FILE)
                 val input = try {
                     file.open()
                 } catch (e: CancellationException) {
@@ -1179,7 +1181,7 @@ class NetBoxFieldRepository(
                 }
                 // The outer use closes the file even when the reader refuses the header.
                 input.use {
-                    SitePackageReader(it, code.key(), packageLimits).use { reader ->
+                    SitePackageReader(it, key, packageLimits).use { reader ->
                         importPackage(reader, size, replaceNewerCopy)
                     }
                 }

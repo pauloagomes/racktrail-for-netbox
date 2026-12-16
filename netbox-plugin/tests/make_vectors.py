@@ -3,7 +3,8 @@
     python3 netbox-plugin/tests/make_vectors.py
 
 The Kotlin vector is written by the app's tests (SitePackageVectorsTest, with
--Dracktrail.writeVectors=true). Both packages hold the records of vectors/records.json.
+RACKTRAIL_WRITE_VECTORS=1). Both packages hold the records of vectors/records.json and are for the
+fictitious phone whose test-only key is vectors/phone-test-key.pem.
 """
 
 import base64
@@ -13,23 +14,32 @@ import json
 import pathlib
 import sys
 
+from cryptography.hazmat.primitives import serialization
+
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
-from racktrail_package import PackageWriter, import_uri  # noqa: E402
-from racktrail_package.format import file_fingerprint  # noqa: E402
+from racktrail_package import PackageWriter  # noqa: E402
 
 
 def parse_time(text: str) -> dt.datetime:
     return dt.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
 
 
-def write(spec: dict, out: io.BufferedIOBase) -> None:
-    key = base64.urlsafe_b64decode(spec["key"] + "=")
+def test_phone(vectors: pathlib.Path):
+    """The test-only phone's private key (never a real phone's)."""
+    return serialization.load_pem_private_key((vectors / "phone-test-key.pem").read_bytes(), None)
+
+
+def public_der(private_key) -> bytes:
+    return private_key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+
+def write(spec: dict, phone: bytes, out: io.BufferedIOBase) -> None:
     header = spec["header"]
     with PackageWriter(
         out,
-        key,
+        [phone],
         instance_url=header["instance"]["url"],
         instance_id=header["instance"]["id"],
         site_id=header["site"]["id"],
@@ -50,11 +60,7 @@ def main() -> None:
     spec = json.loads((vectors / "records.json").read_text(encoding="utf-8"))
     target = vectors / "python-v1.rtsite"
     with open(target, "wb") as out:
-        write(spec, out)
-    with open(target, "rb") as source:
-        fingerprint = file_fingerprint(source)
-    key = base64.urlsafe_b64decode(spec["key"] + "=")
-    (vectors / "python-v1.uri").write_text(import_uri(key, fingerprint) + "\n", encoding="ascii")
+        write(spec, public_der(test_phone(vectors)), out)
     print(target)
 
 

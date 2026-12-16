@@ -9,8 +9,8 @@ import br.com.fieldcompanion.data.model.PlanBackground
 import br.com.fieldcompanion.data.model.PortKind
 import br.com.fieldcompanion.data.model.SiteImportError
 import br.com.fieldcompanion.data.model.SiteImportResult
+import br.com.fieldcompanion.data.model.PhoneKey
 import br.com.fieldcompanion.data.model.SitePackageFile
-import br.com.fieldcompanion.data.scan.SiteImportQrCode
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -58,6 +58,8 @@ class SitePackageImportTest {
     private val online = MutableStateFlow(true)
     private var now = EXPORTED_AT
     private val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
+    private val phone = TestPhoneKey.first
+    private var phoneKey: PhoneKey? = phone
 
     @Before fun start() {
         https = HttpsTestServer(temp.newFolder("tls"))
@@ -76,6 +78,7 @@ class SitePackageImportTest {
     ) = NetBoxFieldRepository(
         https.client(TOKEN), store, scope, connection = online, clock = { now },
         downloadPagePauseMillis = 0, planImages = images, packageLimits = limits,
+        phoneKey = { phoneKey },
     ).also { it.awaitReady() }
 
     private suspend fun NetBoxFieldRepository.download(siteId: Long): DownloadEvent {
@@ -91,14 +94,18 @@ class SitePackageImportTest {
     ) = SitePackageHeader(url, "instance-test", 1, "Fictitious HQ", exportedAt, expiresAt, "field.tech")
 
     /** The plugin's export, done here with the app's own field sets against the fake NetBox. */
-    private suspend fun export(header: SitePackageHeader = header(), background: Boolean = false): ByteArray {
+    private suspend fun export(
+        header: SitePackageHeader = header(),
+        background: Boolean = false,
+        phones: List<PhoneKey> = listOf(phone),
+    ): ByteArray {
         val client = https.client(TOKEN)
         suspend fun list(path: String, params: List<Pair<String, String>>): List<JsonObject> =
             client.getJson(path, params + ("limit" to "1000")).jsonObject.getValue("results").jsonArray.map { it.jsonObject }
         fun fields(names: String) = listOf("fields" to names)
         val bySite = listOf("site_id" to header.siteId.toString())
         val out = ByteArrayOutputStream()
-        val writer = SitePackageWriter(out, key, header)
+        val writer = SitePackageWriter(out, phones.map { it.publicKey }, header, key)
         writer.record("site", client.getJson("dcim/sites/${header.siteId}/").jsonObject)
         list("dcim/locations/", bySite + fields(NetBoxFieldRepository.LOCATION_FIELDS)).forEach { writer.record("location", it) }
         list("dcim/racks/", bySite + fields(NetBoxFieldRepository.RACK_FIELDS)).forEach { writer.record("rack", it) }
@@ -122,22 +129,19 @@ class SitePackageImportTest {
         return out.toByteArray()
     }
 
-    private fun codeFor(bytes: ByteArray, key: ByteArray = this.key): SiteImportQrCode.Valid {
-        val fp = SitePackageFormat.fingerprint(ByteArrayInputStream(bytes), Long.MAX_VALUE).first
-        return SiteImportQrCode.parse(SiteImportQrCode.encode(key, fp)) as SiteImportQrCode.Valid
-    }
-
     private fun fileOf(bytes: ByteArray) = SitePackageFile { ByteArrayInputStream(bytes) }
 
-    private suspend fun NetBoxFieldRepository.import(bytes: ByteArray, replace: Boolean = false, key: ByteArray = this@SitePackageImportTest.key) =
-        importSitePackage(fileOf(bytes), codeFor(bytes, key), replace)
+    private suspend fun NetBoxFieldRepository.import(bytes: ByteArray, replace: Boolean = false) =
+        importSitePackage(fileOf(bytes), replace)
 
     /** A package whose body is exactly [lines] (each gets its newline), to test the reader's checks. */
     private fun raw(lines: List<String>, magic: ByteArray = SitePackageFormat.MAGIC): ByteArray {
         val out = ByteArrayOutputStream()
-        out.write(magic)
+        val preamble = SitePackageFormat.preamble(SitePackageFormat.recipientBlock(listOf(phone.publicKey), key))
+        magic.copyInto(preamble)
+        out.write(preamble)
         val aead = SitePackageFormat.streamingAead(key)
-        aead.newEncryptingStream(out, magic).use { enc ->
+        aead.newEncryptingStream(out, preamble).use { enc ->
             GZIPOutputStream(enc).use { gz -> lines.forEach { gz.write((it + "\n").toByteArray()) } }
         }
         return out.toByteArray()
@@ -169,9 +173,9 @@ class SitePackageImportTest {
         assertEquals(listOf("Gi0/0"), store.devicePorts(1, 100).map { it.name })
     }
 
-    private suspend fun assertRefused(error: SiteImportError, bytes: ByteArray, key: ByteArray = this.key) {
+    private suspend fun assertRefused(error: SiteImportError, bytes: ByteArray) {
         val (r, store) = withCopy()
-        assertEquals(SiteImportResult.Refused(error), r.import(bytes, key = key))
+        assertEquals(SiteImportResult.Refused(error), r.import(bytes))
         assertKept(r, store)
     }
 
@@ -232,14 +236,44 @@ class SitePackageImportTest {
         assertEquals(EXPORTED_AT, store.site(1)!!.syncedAtMillis)
     }
 
-    @Test fun anotherFileOrKeyIsRefused() = runBlocking {
+    @Test fun aPackageForAnotherPhoneIsRefused() = runBlocking {
+        val forOther = export(phones = listOf(TestPhoneKey.second))
+        val (r, store) = withCopy()
+        assertEquals(SiteImportResult.Refused(SiteImportError.NOT_FOR_THIS_PHONE), r.import(forOther))
+        assertKept(r, store)
+    }
+
+    @Test fun aPackageForSeveralPhonesOpensOnEach() = runBlocking {
+        val bytes = export(phones = listOf(TestPhoneKey.second, phone))
+        assertTrue(repo().import(bytes) is SiteImportResult.Imported)
+        phoneKey = TestPhoneKey.second
+        assertTrue(repo().import(bytes) is SiteImportResult.Imported)
+    }
+
+    @Test fun aPhoneWithoutAKeyCanNotImport() = runBlocking {
         val bytes = export()
         val (r, store) = withCopy()
-        val other = export(header(exportedAt = EXPORTED_AT - 1000))
-        assertEquals(SiteImportResult.Refused(SiteImportError.WRONG_FILE), r.importSitePackage(fileOf(bytes), codeFor(other), false))
-        val wrongKey = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        assertEquals(SiteImportResult.Refused(SiteImportError.UNREADABLE), r.import(bytes, key = wrongKey))
+        phoneKey = null
+        assertEquals(SiteImportResult.Refused(SiteImportError.PHONE_NOT_SET_UP), r.import(bytes))
         assertKept(r, store)
+    }
+
+    @Test fun aChangedRecipientListIsRefused() = runBlocking {
+        val bytes = export()
+        val blockStart = SitePackageFormat.MAGIC.size + 2
+        val length = ((bytes[blockStart - 2].toInt() and 0xff) shl 8) or (bytes[blockStart - 1].toInt() and 0xff)
+        val block = bytes.copyOfRange(blockStart, blockStart + length).decodeToString()
+        // Another phone's entry, added after export: the block is authenticated with the data.
+        val other = TestPhoneKey.second
+        val extra = SitePackageFormat.recipientBlock(listOf(other.publicKey), ByteArray(32)).decodeToString()
+            .substringAfter("[").substringBeforeLast("]")
+        val added = block.replace("]}", ",$extra]}").encodeToByteArray()
+        val tampered = SitePackageFormat.preamble(added) + bytes.copyOfRange(blockStart + length, bytes.size)
+        assertRefused(SiteImportError.UNREADABLE, tampered)
+        // A length that runs past the end, or none at all.
+        assertRefused(SiteImportError.UNREADABLE, bytes.copyOf(blockStart + 10))
+        val zero = bytes.copyOf().also { it[blockStart - 2] = 0; it[blockStart - 1] = 0 }
+        assertRefused(SiteImportError.UNREADABLE, zero)
     }
 
     @Test fun aRefusedFileIsClosed() = runBlocking {
@@ -253,8 +287,8 @@ class SitePackageImportTest {
                 override fun close() { closed++; super.close() }
             }
         }
-        val wrongKey = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        assertEquals(SiteImportResult.Refused(SiteImportError.UNREADABLE), r.importSitePackage(file, codeFor(bytes, wrongKey), false))
+        phoneKey = TestPhoneKey.second
+        assertEquals(SiteImportResult.Refused(SiteImportError.NOT_FOR_THIS_PHONE), r.importSitePackage(file, false))
         assertEquals(2, opened)
         assertTrue(closed >= opened)
     }
@@ -277,7 +311,9 @@ class SitePackageImportTest {
         assertTrue(r.import(bytes) is SiteImportResult.Imported) // the whole file is fine
         val (r2, store2) = withCopy(InMemoryLocalStore())
         // Tink's ciphertext segments are 1 MiB, its own header included: this cut drops whole segments.
-        val cut = bytes.copyOf(SitePackageFormat.MAGIC.size + (1 shl 20))
+        val preamble = SitePackageFormat.MAGIC.size + 2 +
+            (((bytes[SitePackageFormat.MAGIC.size].toInt() and 0xff) shl 8) or (bytes[SitePackageFormat.MAGIC.size + 1].toInt() and 0xff))
+        val cut = bytes.copyOf(preamble + (1 shl 20))
         assertEquals(SiteImportResult.Refused(SiteImportError.UNREADABLE), r2.import(cut))
         assertKept(r2, store2)
         assertNotNull(store.site(1))
@@ -361,7 +397,7 @@ class SitePackageImportTest {
         val bytes = export()
         val (r, store) = withCopy()
         val broken = SitePackageFile { throw IOException("gone") }
-        assertEquals(SiteImportResult.Refused(SiteImportError.READ_FAILED), r.importSitePackage(broken, codeFor(bytes), false))
+        assertEquals(SiteImportResult.Refused(SiteImportError.READ_FAILED), r.importSitePackage(broken, false))
         assertKept(r, store)
     }
 

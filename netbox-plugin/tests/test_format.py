@@ -3,7 +3,6 @@
     cd netbox-plugin && python -m unittest discover -s tests -t .
 """
 
-import base64
 import datetime as dt
 import io
 import json
@@ -11,22 +10,35 @@ import pathlib
 import unittest
 
 
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
+
 from racktrail_package import (
     MAGIC,
     PackageError,
     PackageWriter,
-    import_uri,
     new_key,
-    parse_import_uri,
+    parse_phone_code,
+    phone_code,
+    phone_fingerprint,
+    phone_id,
     read_package,
 )
-from racktrail_package.format import file_fingerprint
 
 VECTORS = pathlib.Path(__file__).resolve().parent / "vectors"
 EXPORTED = dt.datetime(2026, 12, 16, 12, 0, tzinfo=dt.timezone.utc)
 
 
-def package(key: bytes, records=(), **header) -> bytes:
+def public_der(private_key) -> bytes:
+    return private_key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+
+# Two fictitious phones, made once (RSA 3072 takes a moment).
+PHONE = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+OTHER = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+
+
+def package(phones=(PHONE,), records=(), key=None, **header) -> bytes:
     out = io.BytesIO()
     fields = dict(
         instance_url="https://netbox.example.test/",
@@ -38,7 +50,7 @@ def package(key: bytes, records=(), **header) -> bytes:
         exported_by="field.tech",
     )
     fields.update(header)
-    with PackageWriter(out, key, **fields) as writer:
+    with PackageWriter(out, [public_der(p) for p in phones], key=key, **fields) as writer:
         for record_type, obj in records:
             writer.record(record_type, obj)
     return out.getvalue()
@@ -46,10 +58,9 @@ def package(key: bytes, records=(), **header) -> bytes:
 
 class FormatTest(unittest.TestCase):
     def test_round_trip(self):
-        key = new_key()
-        data = package(key, [("site", {"id": 1, "name": "Fictitious HQ"}), ("device", {"id": 100, "name": "RT-01"})])
+        data = package(records=[("site", {"id": 1, "name": "Fictitious HQ"}), ("device", {"id": 100, "name": "RT-01"})])
         self.assertTrue(data.startswith(MAGIC))
-        records = list(read_package(io.BytesIO(data), key))
+        records = list(read_package(io.BytesIO(data), PHONE))
         self.assertEqual("header", records[0]["type"])
         self.assertEqual("2026-12-16T12:00:00Z", records[0]["exported_at"])
         self.assertEqual("2026-12-23T12:00:00Z", records[0]["expires_at"])
@@ -58,73 +69,107 @@ class FormatTest(unittest.TestCase):
         self.assertEqual(0, records[-1]["counts"]["cable"])
 
     def test_the_writer_keeps_the_order_and_one_site(self):
-        key = new_key()
         with self.assertRaises(PackageError):
-            package(key, [("device", {"id": 1}), ("site", {"id": 1})])
+            package(records=[("device", {"id": 1}), ("site", {"id": 1})])
         with self.assertRaises(PackageError):
-            package(key, [("site", {"id": 1}), ("site", {"id": 2})])
+            package(records=[("site", {"id": 1}), ("site", {"id": 2})])
         with self.assertRaises(PackageError):
-            package(key, [("secret", {"id": 1})])
+            package(records=[("secret", {"id": 1})])
         with self.assertRaises(PackageError):
-            package(key, [("site", {"name": "no id"})])
+            package(records=[("site", {"name": "no id"})])
 
     def test_validity_is_30_days_at_most(self):
         with self.assertRaises(PackageError):
-            package(new_key(), expires_at=EXPORTED + dt.timedelta(days=31))
+            package(expires_at=EXPORTED + dt.timedelta(days=31))
         with self.assertRaises(PackageError):
-            package(new_key(), expires_at=EXPORTED)
+            package(expires_at=EXPORTED)
 
     def test_a_failed_export_does_not_read_as_complete(self):
-        key = new_key()
         out = io.BytesIO()
         with self.assertRaises(RuntimeError):
             with PackageWriter(
-                out, key, instance_url="https://netbox.example.test/", instance_id="t", site_id=1,
+                out, [public_der(PHONE)], instance_url="https://netbox.example.test/", instance_id="t", site_id=1,
                 site_name="S", exported_at=EXPORTED, expires_at=EXPORTED + dt.timedelta(days=1), exported_by="x",
             ) as writer:
                 writer.record("site", {"id": 1})
                 raise RuntimeError("database went away")
         with self.assertRaises(Exception):
-            list(read_package(io.BytesIO(out.getvalue()), key))
+            list(read_package(io.BytesIO(out.getvalue()), PHONE))
 
-    def test_a_wrong_key_or_a_changed_byte_fails(self):
-        key = new_key()
-        data = package(key, [("site", {"id": 1})])
-        with self.assertRaises(Exception):
-            list(read_package(io.BytesIO(data), new_key()))
+    def test_another_phone_or_a_changed_byte_fails(self):
+        data = package(records=[("site", {"id": 1})])
+        with self.assertRaises(PackageError):
+            list(read_package(io.BytesIO(data), OTHER))
         changed = bytearray(data)
         changed[len(data) // 2] ^= 1
         with self.assertRaises(Exception):
-            list(read_package(io.BytesIO(bytes(changed)), key))
+            list(read_package(io.BytesIO(bytes(changed)), PHONE))
         with self.assertRaises(Exception):
-            list(read_package(io.BytesIO(data[:-1]), key))
+            list(read_package(io.BytesIO(data[:-1]), PHONE))
+
+    def test_a_package_for_two_phones_opens_on_both(self):
+        data = package(phones=(PHONE, OTHER), records=[("site", {"id": 1})])
+        for phone in (PHONE, OTHER):
+            self.assertEqual("end", list(read_package(io.BytesIO(data), phone))[-1]["type"])
+        with self.assertRaises(PackageError):
+            package(phones=(PHONE, PHONE))
+        with self.assertRaises(PackageError):
+            package(phones=())
+
+    def test_the_recipient_block_is_authenticated(self):
+        # Another phone's entry added after export: the block is associated data of the body.
+        data = package(records=[("site", {"id": 1})])
+        length = int.from_bytes(data[len(MAGIC) : len(MAGIC) + 2], "big")
+        start = len(MAGIC) + 2
+        block = json.loads(data[start : start + length])
+        extra = json.loads(package(phones=(OTHER,))[start:].split(b"]}", 1)[0] + b"]}")
+        block["recipients"] += extra["recipients"]
+        new_block = json.dumps(block, separators=(",", ":")).encode()
+        tampered = MAGIC + len(new_block).to_bytes(2, "big") + new_block + data[start + length :]
+        with self.assertRaises(Exception):
+            list(read_package(io.BytesIO(tampered), PHONE))
+
+    def test_only_rsa_3072_to_4096_phone_keys(self):
+        for key in (
+            rsa.generate_private_key(public_exponent=65537, key_size=2048),
+            ec.generate_private_key(ec.SECP256R1()),
+        ):
+            with self.assertRaises(PackageError):
+                package(phones=(key,))
 
     def test_the_gzip_header_carries_no_name_or_time(self):
         # Decrypt by hand and look at the gzip header: MTIME 0, no FNAME flag.
         key = new_key()
-        data = package(key, [("site", {"id": 1})])
+        data = package(records=[("site", {"id": 1})], key=key)
         from racktrail_package.format import _KeepOpen, _primitive
 
-        stream = _primitive(key).new_decrypting_stream(_KeepOpen(io.BytesIO(data[len(MAGIC):])), MAGIC)
+        preamble = len(MAGIC) + 2 + int.from_bytes(data[len(MAGIC) : len(MAGIC) + 2], "big")
+        stream = _primitive(key).new_decrypting_stream(_KeepOpen(io.BytesIO(data[preamble:])), data[:preamble])
         head = stream.read(10)
         self.assertEqual(b"\x1f\x8b", head[:2])
         self.assertEqual(0, head[3] & 0x08)  # FNAME
         self.assertEqual(b"\x00\x00\x00\x00", head[4:8])  # MTIME
 
-    def test_import_uri(self):
-        key = bytes(range(32))
-        uri = import_uri(key, "ab" * 32)
-        self.assertEqual("racktrail-import:v1?k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&fp=" + "ab" * 32, uri)
-        self.assertEqual((key, "ab" * 32), parse_import_uri(uri))
+    def test_phone_codes(self):
+        der = public_der(PHONE)
+        code = phone_code(der, "Galaxy A54 5G & Co")
+        self.assertTrue(code.startswith("racktrail-phone:v1?k="))
+        self.assertTrue(code.endswith("&m=Galaxy%20A54%205G%20%26%20Co"))
+        self.assertEqual((der, "Galaxy A54 5G & Co"), parse_phone_code(code))
+        self.assertEqual((der, None), parse_phone_code(phone_code(der)))
+        digits = phone_id(der)[:16].upper()
+        self.assertEqual(" ".join([digits[0:4], digits[4:8], digits[8:12], digits[12:16]]), phone_fingerprint(der))
+        small = public_der(rsa.generate_private_key(public_exponent=65537, key_size=2048))
         for bad in [
-            "racktrail-import:v2?k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&fp=" + "ab" * 32,
-            "racktrail-import:v1?k=short&fp=" + "ab" * 32,
-            "racktrail-import:v1?k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&fp=" + "AB" * 32,
-            "racktrail-import:v1?k=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+            "racktrail-phone:v2?k=" + code.split("k=")[1],
+            "racktrail-phone:v1?k=AAAA",
+            "racktrail-phone:v1?m=x",
+            phone_code(small),
+            code + "&x=1",
             "https://netbox.example.test/",
         ]:
             with self.assertRaises(PackageError):
-                parse_import_uri(bad)
+                parse_phone_code(bad)
 
 
 class VectorsTest(unittest.TestCase):
@@ -132,13 +177,13 @@ class VectorsTest(unittest.TestCase):
 
     def setUp(self):
         self.spec = json.loads((VECTORS / "records.json").read_text(encoding="utf-8"))
+        # Test-only key of a fictitious phone, committed with the vectors.
+        self.phone = serialization.load_pem_private_key((VECTORS / "phone-test-key.pem").read_bytes(), None)
 
     def check(self, name):
         data = (VECTORS / f"{name}.rtsite").read_bytes()
-        key, fingerprint = parse_import_uri((VECTORS / f"{name}.uri").read_text(encoding="ascii").strip())
-        self.assertEqual(base64.urlsafe_b64decode(self.spec["key"] + "="), key)
-        self.assertEqual(fingerprint, file_fingerprint(io.BytesIO(data)))
-        records = list(read_package(io.BytesIO(data), key))
+        self.assertEqual(self.spec["phone"], phone_id(public_der(self.phone)))
+        records = list(read_package(io.BytesIO(data), self.phone))
         header = records[0]
         for name_ in ("instance", "site", "exported_at", "expires_at", "exported_by"):
             self.assertEqual(self.spec["header"][name_], header[name_])

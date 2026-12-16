@@ -1,28 +1,47 @@
 # Site package format, version 1
 
-A site package carries one NetBox site's full offline copy from NetBox to a phone that can't reach NetBox (issue #16). An administrator exports it from NetBox; the technician imports it in RackTrail from a file, together with the **import code** shown as a QR code next to the download. The phone needs no connection to NetBox to import it, but it must be signed in to the same NetBox instance (option A of the issue).
+A site package carries one NetBox site's full offline copy from NetBox to a phone that can't reach NetBox (issue #16). An administrator exports it from NetBox for one or more **registered phones**; the technician imports the file in RackTrail, which needs no connection to NetBox. The package opens only on the phones it was exported for. Decisions and rules: RFC §8.2.
 
 Two implementations share this format and are tested against each other:
 
-- `netbox-plugin/racktrail_package/format.py`: the writer used by the NetBox plugin, and a reference reader (Python, Google Tink).
-- `netbox/src/main/kotlin/.../SitePackage.kt`: the app's reader, and a writer for tests (Kotlin, Tink for Android).
+- `netbox-plugin/racktrail_package/format.py`: the writer used by the NetBox plugin, and a reference reader (Python, Google Tink, `cryptography`).
+- `netbox/src/main/kotlin/.../SitePackage.kt`: the app's reader, and a writer for tests (Kotlin, Tink for Android, the JDK's RSA).
 
-The test vectors in `netbox-plugin/tests/vectors/` hold the same records written by each side; each side's tests open both files.
+The test vectors in `netbox-plugin/tests/vectors/` hold the same records written by each side for a test-only phone key; each side's tests open both files.
+
+## Phones
+
+Each phone makes its own RSA key pair (3072 bits) in the Android Keystore. The private key never leaves the phone.
+
+- **Phone id**: the SHA-256 of the phone's public key in DER `SubjectPublicKeyInfo` form, 64 lowercase hex digits.
+- **Fingerprint**: the first 16 hex digits of the id, uppercase, in four groups: `AB12 CD34 EF56 7890`. People compare it; programs compare the whole id.
+- **Registration code**, shown by the app as a QR code and as text:
+
+  ```
+  racktrail-phone:v1?k=<public key DER, base64url without padding>&m=<phone model, percent-encoded UTF-8, optional>
+  ```
+
+  The key is RSA, 3072 to 4096 bits, public exponent 65537. The code is public: it lets NetBox encrypt for the phone, not read anything. NetBox registers it only after the administrator types the fingerprint shown on the phone.
 
 ## File layout
 
 | Bytes | Content |
 |---|---|
-| 0–7 | Magic `RTSITE\0` followed by the format version (`0x01`). Plaintext. |
-| 8– | [Tink streaming AEAD](https://developers.google.com/tink/streaming-aead) `AES256_GCM_HKDF_1MB` over the body: a 256-bit key, HKDF-SHA256, 256-bit derived keys, 1 MiB ciphertext segments. The associated data is the 8-byte magic. |
+| 0–7 | Magic `RTSITE\0` followed by the format version (`0x01`). |
+| 8–9 | `N`, the length of the recipient block: unsigned 16-bit, big-endian, 1 to 16384. |
+| 10 to 9+`N` | The recipient block (below), UTF-8 JSON. |
+| 10+`N`– | [Tink streaming AEAD](https://developers.google.com/tink/streaming-aead) `AES256_GCM_HKDF_1MB` over the body: a 256-bit key, HKDF-SHA256, 256-bit derived keys, 1 MiB ciphertext segments. The associated data is every byte before it (magic, length and recipient block), so a changed recipient block fails authentication. |
 
-The key is 32 random bytes made for each export. It is never written to the file. The import code carries it, together with the SHA-256 of the whole file:
+The package key is 32 random bytes made for each export. It is never written in clear. The recipient block carries it once per phone, encrypted with that phone's public key:
 
+```json
+{"recipients":[{"phone":"<phone id, 64 hex digits>","key":"<wrapped key, base64>"}]}
 ```
-racktrail-import:v1?k=<key, base64url without padding, 43 characters>&fp=<SHA-256 of the file, 64 lowercase hex digits>
-```
 
-Anyone who holds the file **and** the code can read the site's inventory until the package expires. Share them over different channels (for example the file by a file transfer, the code shown on screen or printed).
+- 1 to 64 recipients, each phone id at most once. Readers ignore other fields.
+- `key` is RSA-OAEP with SHA-256, MGF1 with SHA-1 (what the Android Keystore supports on every Android version the app runs on) and an empty label. Its length is the size of the phone's modulus.
+
+A phone finds its own entry by its id and unwraps the key with its private key. A phone that isn't in the list can't read anything but the list.
 
 ## Body
 
@@ -56,17 +75,18 @@ In this order, before anything is written to the phone:
 
 | Check | Refused as |
 |---|---|
-| The file's SHA-256 matches the import code | `WRONG_FILE` |
 | The magic and the version | `NOT_A_PACKAGE`, `UNSUPPORTED_VERSION` |
-| Every segment authenticates with the key (a wrong key, a changed or cut file) | `UNREADABLE` |
-| The header's NetBox URL is the session's | `OTHER_INSTANCE` |
-| Not expired (the phone's clock) | `EXPIRED` |
+| The phone has a key (the technician opened the registration screen once) | `PHONE_NOT_SET_UP` |
+| The recipient block is well formed and lists this phone | `UNREADABLE`, `NOT_FOR_THIS_PHONE` |
+| The key unwraps, and every segment authenticates with it (a changed or cut file) | `UNREADABLE` |
+| The header's NetBox URL is the session's (packages-only mode: the URL of its first package) | `OTHER_INSTANCE` |
+| Not expired (the phone's clock, never earlier than the latest time the app has seen) | `EXPIRED` |
 | Size: file 512 MiB, body 1 GiB, 1.2 million records, 16 MiB per line | `TOO_LARGE` |
 | Record order, counts, JSON, ids, and the same rules a download applies (rack and device geometry, tiles, links between objects) | `INVALID_DATA` |
 
 The records then go through the download's own mapping and staging, and end in the same atomic swap: if anything fails, the previous copy and its sync time stay. The copy's sync time is the export time. When the phone already holds a newer copy of the site, the app asks before replacing it. Free space is checked as for a download (four times the file's size, twice, plus the reserve) and again while rows are written.
 
-Not checked in version 1: who exported the package (shown to the technician as `exported_by`), and whether the export is still the newest one.
+Not checked in version 1: who exported the package (shown to the technician as `exported_by`), whether the export is still the newest one, and whether the phone was revoked after the export.
 
 ## Compatibility
 
