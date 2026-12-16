@@ -51,6 +51,7 @@ ID_BATCH = 500
 # The app's limits (SitePackageLimits): a larger package would only be refused on the phone.
 MAX_RECORDS = 1_200_000
 MAX_FILE_BYTES = 512 * 1024 * 1024
+MAX_BODY_BYTES = 1024 * 1024 * 1024
 # The app's background limits (DEFAULT_MAX_IMAGE_BYTES, PlanImageType).
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 IMAGE_SIGNATURES = (
@@ -341,11 +342,21 @@ def export_site(user, site_id: int, *, instance_url: str, days, include_backgrou
     key = new_key()
     total = 0
 
+    writer = None
+
     def count(n: int) -> None:
         nonlocal total
         total += n
         if total > MAX_RECORDS:
             raise ExportError("This site has more objects than the app can import in one package.")
+        if writer is not None:
+            too_large(writer)
+
+    def too_large(w) -> None:
+        # The app also limits the decompressed body, which compressible inventory can exceed
+        # while the file itself stays small.
+        if w.body_bytes > MAX_BODY_BYTES:
+            raise ExportError("This site's package would be larger than the app can import.")
 
     try:
         with open(partial, "wb") as handle:
@@ -363,6 +374,7 @@ def export_site(user, site_id: int, *, instance_url: str, days, include_backgrou
             )
             with writer:
                 skipped = _run_collect(writer, api, user, site_id, include_backgrounds, count)
+            too_large(writer)
             counts = writer.counts
         size = os.path.getsize(partial)
         if size > MAX_FILE_BYTES:
@@ -404,4 +416,6 @@ def _run_collect(writer, api, user, site_id, include_backgrounds, count) -> int:
 
 def download_name(record: SitePackageExport) -> str:
     safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in record.site_name).strip("-")[:60] or "site"
-    return f"racktrail-{safe}-{record.created:%Y%m%d-%H%M}.rtsite"
+    # The export's own id keeps two exports of one site (or of two sites whose names clean up to the
+    # same text) from sharing a name: each file has its own key and import code.
+    return f"racktrail-{safe}-{record.created:%Y%m%d-%H%M}-{record.file_id.hex[:8]}.rtsite"

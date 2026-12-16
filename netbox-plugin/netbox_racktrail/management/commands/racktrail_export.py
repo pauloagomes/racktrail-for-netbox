@@ -57,8 +57,13 @@ class Command(BaseCommand):
             except ExportError as e:
                 raise CommandError(f"{site}: {e}")
             target = os.path.join(folder, download_name(result.record))
-            shutil.copyfile(result.path, target)
-            os.chmod(target, 0o600)
+            # Never replace a file already there: its import code would stop matching it.
+            try:
+                fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                raise CommandError(f"{target} already exists")
+            with os.fdopen(fd, "wb") as out, open(result.path, "rb") as source:
+                shutil.copyfileobj(source, out)
             self.stdout.write(f"{site}: {target}")
             self.stdout.write(f"  valid until {result.record.expires_at:%Y-%m-%d %H:%M} UTC")
             self.stdout.write(f"  import code: {result.import_code}")

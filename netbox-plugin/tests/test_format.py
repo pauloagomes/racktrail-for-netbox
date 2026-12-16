@@ -5,6 +5,7 @@
 
 import base64
 import datetime as dt
+import gzip
 import io
 import json
 import pathlib
@@ -20,6 +21,7 @@ from racktrail_package import (
     parse_import_uri,
     read_package,
 )
+from racktrail_package import format as format_module
 from racktrail_package.format import file_fingerprint
 
 VECTORS = pathlib.Path(__file__).resolve().parent / "vectors"
@@ -73,6 +75,29 @@ class FormatTest(unittest.TestCase):
             package(new_key(), expires_at=EXPORTED + dt.timedelta(days=31))
         with self.assertRaises(PackageError):
             package(new_key(), expires_at=EXPORTED)
+
+    def test_body_bytes_counts_the_decompressed_body(self):
+        key = new_key()
+        out = io.BytesIO()
+        with PackageWriter(
+            out,
+            key,
+            instance_url="https://netbox.example.test/",
+            instance_id="test",
+            site_id=1,
+            site_name="Fictitious HQ",
+            exported_at=EXPORTED,
+            expires_at=EXPORTED + dt.timedelta(days=7),
+            exported_by="field.tech",
+        ) as writer:
+            writer.record("site", {"id": 1, "name": "Fictitious HQ"})
+            writer.record("device", {"id": 100, "name": "RT-01" * 500})
+        source = io.BytesIO(out.getvalue())
+        source.read(len(MAGIC))
+        decrypting = format_module._primitive(key).new_decrypting_stream(format_module._KeepOpen(source), MAGIC)
+        body = gzip.GzipFile(fileobj=decrypting, mode="rb").read()
+        self.assertEqual(len(body), writer.body_bytes)
+        self.assertGreater(writer.body_bytes, len(out.getvalue()))
 
     def test_a_failed_export_does_not_read_as_complete(self):
         key = new_key()

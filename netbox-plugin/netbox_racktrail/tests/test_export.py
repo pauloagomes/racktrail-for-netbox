@@ -229,6 +229,17 @@ class ExportContentTest(ExportTestBase):
         self.assertEqual([], os.listdir(self.exports))
         self.assertFalse(SitePackageExport.objects.exists())
 
+    def test_a_body_larger_than_the_app_reads_is_refused(self):
+        original = export.MAX_BODY_BYTES
+        export.MAX_BODY_BYTES = 1000
+        try:
+            with self.assertRaises(ExportError):
+                self.export()
+        finally:
+            export.MAX_BODY_BYTES = original
+        self.assertEqual([], os.listdir(self.exports))
+        self.assertFalse(SitePackageExport.objects.exists())
+
     def test_expired_files_are_deleted(self):
         result = self.export(days=1)
         self.assertEqual(0, purge_expired())
@@ -363,6 +374,13 @@ class CommandTest(ExportTestBase):
         self.assertEqual(1, len(files))
         records = read(os.path.join(target, files[0]), code)
         self.assertEqual("Fictitious HQ", records[0]["site"]["name"])
+        # A second export of the same site in the same minute gets its own file.
+        call_command("racktrail_export", site=["fictitious-hq"], user="field.admin", output_dir=target, days=2, stdout=out)
+        self.assertEqual(2, len(os.listdir(target)))
+        second = out.getvalue().split("import code: ")[2].strip()
+        self.assertNotEqual(code, second)
+        for name in os.listdir(target):
+            self.assertEqual(0o600, os.stat(os.path.join(target, name)).st_mode & 0o777)
         with self.assertRaises(CommandError):
             call_command("racktrail_export", site=["nowhere"], user="field.admin", output_dir=target)
         with self.assertRaises(CommandError):
