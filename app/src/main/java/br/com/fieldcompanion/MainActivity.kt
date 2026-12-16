@@ -194,7 +194,7 @@ class MainActivity : AppCompatActivity() {
         // The prompt is a fragment: show it once the activity is resumed (not while it is starting).
         lifecycleScope.launch {
             lifecycle.withResumed {
-                val prompt = BiometricPrompt(this, ContextCompat.getMainExecutor(this), object : BiometricPrompt.AuthenticationCallback() {
+                val prompt = BiometricPrompt(this@MainActivity, ContextCompat.getMainExecutor(this@MainActivity), object : BiometricPrompt.AuthenticationCallback() {
                     override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = session.unlock()
                 })
                 prompt.authenticate(
