@@ -60,7 +60,7 @@ internal fun LockScreen(noScreenLock: Boolean, busy: Boolean, onUnlock: () -> Un
         AlertDialog(
             onDismissRequest = { confirmLeave = false },
             title = { Text(stringResource(R.string.settings_confirm_title, leave)) },
-            text = { Text(stringResource(R.string.settings_clear_text)) },
+            text = { Text(stringResource(R.string.lock_leave_text)) },
             dismissButton = { TextButton(onClick = { confirmLeave = false }) { Text(stringResource(R.string.cancel)) } },
             confirmButton = { TextButton(onClick = { confirmLeave = false; onLeave() }) { Text(leave) } },
         )

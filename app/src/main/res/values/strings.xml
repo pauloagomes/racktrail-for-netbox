@@ -293,6 +293,7 @@
     <string name="lock_text">Unlock with this phone’s screen lock to see the imported sites.</string>
     <string name="lock_unlock">Unlock</string>
     <string name="lock_no_screen_lock">This phone has no screen lock any more, so the imported sites can’t be shown. Set a screen lock, or leave packages-only mode to delete them.</string>
+    <string name="lock_leave_text">This deletes the sites imported on this phone and the work list. You can import packages again later.</string>
     <string name="a11y_offline_sites_region">Filter sites by region</string>
     <string name="a11y_offline_sites_download">Download %1$s for offline use</string>
     <string name="a11y_offline_sites_update">Update the offline copy of %1$s</string>

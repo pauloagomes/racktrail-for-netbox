@@ -603,7 +603,7 @@ internal fun SignInScreen(
         AlertDialog(
             onDismissRequest = { confirmSignOut = false },
             title = { Text(stringResource(R.string.settings_confirm_title, clearLabel)) },
-            text = { Text(stringResource(R.string.settings_clear_text)) },
+            text = { Text(stringResource(if (packagesOnlyInstance != null) R.string.lock_leave_text else R.string.settings_clear_text)) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmSignOut = false

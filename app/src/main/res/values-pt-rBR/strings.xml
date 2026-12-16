@@ -476,6 +476,7 @@
     <string name="lock_text">Desbloqueie com o bloqueio de tela deste celular para ver os sites importados.</string>
     <string name="lock_unlock">Desbloquear</string>
     <string name="lock_no_screen_lock">Este celular não tem mais bloqueio de tela, então os sites importados não podem ser mostrados. Configure um bloqueio de tela, ou saia do modo só pacotes para apagá-los.</string>
+    <string name="lock_leave_text">Isso apaga os sites importados neste celular e a lista de trabalho. Você pode importar pacotes de novo depois.</string>
     <string name="a11y_offline_sites_region">Filtrar sites por região</string>
     <string name="a11y_offline_sites_download">Baixar %1$s para uso offline</string>
     <string name="a11y_offline_sites_update">Atualizar a cópia offline de %1$s</string>
