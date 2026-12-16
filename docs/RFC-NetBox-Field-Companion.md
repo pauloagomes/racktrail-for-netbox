@@ -128,9 +128,43 @@ Before downloading, the app shows an estimate built from NetBox's `count` (`?lim
 
 Allow **Update** while connected and **Delete** for a saved copy. Replace each site's saved data only after its entire refresh completes. If a refresh fails, keep the previous complete copy and its recorded sync time. Keep the downloaded inventory encrypted in app-private storage and clear it on sign-out. Confirm the company's retention and mobile-device requirements before storing production data.
 
-**Site packages (issue #16, in progress).** Where a phone can't reach NetBox (an isolated network, a site without coverage), an administrator exports one site from NetBox as an encrypted package and hands it over with an import code (a QR code with the package's key and the file's SHA-256). The app imports it without a connection, but only while signed in to the same NetBox instance; the package expires after 7 days by default, 30 at most. The import checks everything before writing, uses the download's own mapping and atomic swap, and records the export time as the copy's sync time. Format and checks: [site-package-format.md](site-package-format.md). The app-side reader and import and the NetBox export plugin (`netbox-plugin/`, NetBox 4.5 to 4.7) are done; the import screen follows. Exporting needs a dedicated permission (add on *site package export*) besides view on the inventory, and every export is listed with who made it, when and until when.
+**Site packages (issue #16, in progress; decisions and rules in §8.2).** Where a phone can't reach NetBox (an isolated network, a site without coverage), an administrator exports one site from NetBox as an encrypted package and hands it over with an import code (a QR code with the package's key and the file's SHA-256). The app imports it without a connection, but only while signed in to the same NetBox instance; the package expires after 7 days by default, 30 at most. The import checks everything before writing, uses the download's own mapping and atomic swap, and records the export time as the copy's sync time. Format and checks: [site-package-format.md](site-package-format.md). The app-side reader and import and the NetBox export plugin (`netbox-plugin/`, NetBox 4.5 to 4.7) are done; the import screen follows. Exporting needs a dedicated permission (add on *site package export*) besides view on the inventory, and every export is listed with who made it, when and until when.
 
 **Offline sites management (issue #4).** Account, Find and the offline card on Racks open the same management screen. The online catalog is paginated and filtered by name or region. A saved copy is shown with its sync time, size and inventory counts. Download confirmation shows size and time estimates and available space. Updating or deleting one or all copies asks for confirmation. Deleting copies keeps the work list. Jobs show per-site stage and percentage with Cancel, and Account can require an unmetered connection for newly queued work.
+
+### 8.2 Site packages (issue #16)
+
+A site package lets a technician carry one site's inventory to a phone that can't reach NetBox. This section records the decisions on the issue's open questions and the rules both sides follow; the byte-level format is in [site-package-format.md](site-package-format.md).
+
+**Decisions**
+
+| Question | Decision | Why |
+|---|---|---|
+| Session model | **Option A.** Importing needs a session signed in to the same NetBox instance; the package's NetBox URL must match the session's. The imported copy belongs to that session and is deleted at sign-out like a download. | Keeps today's rule that offline data lives only inside an account. An offline-only session (option B) would turn the package into an access credential and change the session state machine, sign-in and recovery. |
+| Plugin or standalone exporter | **NetBox plugin** `netbox_racktrail`, with **Export for RackTrail** on the site page and a `racktrail_export` management command for batch exports. | Best experience for administrators. The plugin reads through NetBox's own REST API views, so the objects are what the app already maps from a download; the Python side only writes them. Cross-language test vectors and a package exported from a real NetBox keep both sides in step. |
+| Expiry and retention | A package is valid for **7 days by default and 30 at most** (plugin settings `default_validity_days`, `max_validity_days`). The server deletes its copy of the file at expiry. An imported copy is kept like a downloaded one, until it is updated, deleted or the user signs out. | Expiry is the only control once a file has left NetBox. How long any offline copy may stay on a phone remains open question 7. |
+| Who may export | A dedicated permission, **add** on *site package export*, on top of **view** on the inventory. A package holds only what the exporting user may view, and every export is listed with its user, site, expiry and fingerprint. | Exporting a whole site is a bulk read that leaves NetBox, so it is granted on purpose, not with view access alone. |
+
+**Package and key**
+
+- One random 256-bit key per export. It is never stored, in NetBox or in the file: the plugin shows it once, as the import code `racktrail-import:v1?k=<key>&fp=<sha256 of the file>`, in a QR code or the command's output.
+- The file is an 8-byte magic, then Tink streaming AEAD (`AES256_GCM_HKDF_1MB`) over gzip-compressed NDJSON. The first line is the header (format version, NetBox URL and instance id, site, export and expiry times, exporting user), then the site's records in a fixed order, then an `end` record with counts. Truncation and any changed byte fail authentication.
+- The export reads every object in one database transaction (repeatable read on PostgreSQL), so a package is a consistent snapshot of the site, which the paged download can't promise.
+- Limits, the same on both sides: 512 MiB file, 1 GiB decompressed body, 1,200,000 records, 10 MiB per floor plan background. The plugin refuses an export the app would refuse, and leaves out (and reports) a background the app wouldn't take.
+
+**Import on the phone**
+
+- The technician picks the file with the system file picker and scans the import code. The code is kept in memory for that import only: never logged, saved or restored.
+- Before anything is written, the app checks the file's SHA-256, the format and version, the key, the NetBox instance, the expiry (by the phone's clock) and the data, the same checks a download's data goes through. Each failure has its own message and leaves the copy already on the phone untouched. No plaintext is written to disk: records go straight into the download's staging area and are swapped in at the end.
+- A package older than the copy on the phone is imported only after the technician confirms.
+- The copy records the export time as its sync time, and its card says **Imported** with the import time and the exporting user until the next download replaces it. After a successful import the app offers to delete the package file.
+
+**Risks**
+
+- Sending the file and its import code over the same channel cancels the encryption. The plugin, the app and the docs say to share them separately.
+- An exported package outlives the exporting user's token and permissions; expiry is the only limit.
+- Expiry is checked against the phone's clock.
+- Per-device public-key encryption with a server signature is a possible version 2. It needs Keystore ECDH (Android 12), and the app supports Android 8.
 
 ## 9. Ping and diagnostics
 
