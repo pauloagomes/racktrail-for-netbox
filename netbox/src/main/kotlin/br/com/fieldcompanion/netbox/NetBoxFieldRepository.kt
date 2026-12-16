@@ -2,6 +2,7 @@ package br.com.fieldcompanion.netbox
 
 import br.com.fieldcompanion.data.local.PlanImageType
 import br.com.fieldcompanion.data.model.SiteImportError
+import br.com.fieldcompanion.data.model.SiteImportOrigin
 import br.com.fieldcompanion.data.model.SiteImportResult
 import br.com.fieldcompanion.data.model.SitePackageFile
 import br.com.fieldcompanion.data.scan.SiteImportQrCode
@@ -1334,7 +1335,12 @@ class NetBoxFieldRepository(
         val planIds = plans.map { it.id }.toSet()
         val tiles = tileDtos.distinctBy { it.id }.map(::tile).filter { it.floorPlanId in planIds }
         val files = backgrounds.filterKeys { it in planIds }
-        return validated(SiteSnapshot(site(site), reader.header.exportedAtMillis, devices, emptyMap(), racks, plans, tiles, files, locations))
+        return validated(
+            SiteSnapshot(
+                site(site), reader.header.exportedAtMillis, devices, emptyMap(), racks, plans, tiles, files, locations,
+                importOrigin = SiteImportOrigin(clock(), reader.header.exportedBy),
+            ),
+        )
     }
 
     /* ---------- work list (local only) ---------- */

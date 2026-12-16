@@ -30,6 +30,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -49,6 +50,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import br.com.fieldcompanion.R
 import br.com.fieldcompanion.data.DownloadJobState
 import br.com.fieldcompanion.data.FieldError
@@ -124,6 +126,10 @@ internal fun OfflineSitesScreen(repository: FieldRepository) {
     val preferences = remember(context) { OfflineDownloadPreferences(context) }
     // The answer does not matter: a denied permission only hides the progress notification.
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    // Site packages (issue #16): the import runs in an Activity-scoped model, so it survives a rotation.
+    val siteImport: SiteImportViewModel = viewModel()
+    SideEffect { siteImport.bind(repository) }
+    var importOpen by rememberSaveable { mutableStateOf(false) }
 
     val search = query.trim()
     val saved by rememberLoad(repository, downloads, reload) { repository.downloadedSites() }
@@ -192,14 +198,16 @@ internal fun OfflineSitesScreen(repository: FieldRepository) {
         if (online && regionOptions.isNotEmpty()) {
             item { RegionFilter(regionOptions, regionId, onPick = { regionId = it }) }
         }
-        if (downloads.isNotEmpty() || savedRows.isNotEmpty()) {
-            item {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (downloads.isNotEmpty() || savedRows.isNotEmpty()) {
                     OfflineSiteAction(R.string.offline_sites_update_all, onClick = { action = SiteAction.UpdateAll },
                         enabled = online && active.isEmpty() && !deleting)
                     OfflineSiteAction(R.string.offline_sites_delete_all, onClick = { action = SiteAction.DeleteAll },
                         enabled = queueKnown && active.isEmpty() && !deleting)
                 }
+                // No network needed: a package is the way in when NetBox can't be reached.
+                OfflineSiteAction(R.string.offline_sites_import, onClick = { importOpen = true }, enabled = !deleting)
             }
         }
         // The catalog needs NetBox: the same retry as the banner, one check per tap.
@@ -261,6 +269,7 @@ internal fun OfflineSitesScreen(repository: FieldRepository) {
         repository.scheduledDownloads.value?.containsKey(siteId) != false
     fun hasActiveDownloads() = repository.downloadsInProgress.value.isNotEmpty() || repository.downloadProgress.value.isNotEmpty() ||
         repository.scheduledDownloads.value?.isNotEmpty() != false
+    if (importOpen) SiteImportDialog(siteImport, onClose = { importOpen = false; reload++ })
     val dismiss = { action = null }
     when (val pending = action) {
         is SiteAction.Estimate -> EstimateDialog(repository, pending.row, online, dismiss) {
@@ -366,7 +375,13 @@ private fun OfflineSiteCard(
         if (location.isNotBlank()) SiteNote(location)
         if (row.syncedAt != null) {
             Text(stringResource(R.string.download_available), style = Field.type.bodyStrong, color = Field.colors.ok)
-            SiteNote(stringResource(R.string.synced_at, formatSync(row.syncedAt)))
+            val origin = row.saved?.importOrigin
+            if (origin == null) SiteNote(stringResource(R.string.synced_at, formatSync(row.syncedAt)))
+            else {
+                // An imported copy is not a sync: say when it came in, and from whose export.
+                SiteNote(stringResource(R.string.offline_sites_imported_at, formatSync(origin.importedAtMillis)))
+                SiteNote(stringResource(R.string.offline_sites_exported_by, formatSync(row.syncedAt), origin.exportedBy))
+            }
             row.saved?.let { copy ->
                 val size = copy.sizeBytes?.let { Formatter.formatShortFileSize(context, it) }
                 SiteNote(if (size == null) stringResource(R.string.offline_sites_size_unknown) else stringResource(R.string.offline_sites_disk_size, size))

@@ -27,6 +27,7 @@ import br.com.fieldcompanion.data.model.Page
 import br.com.fieldcompanion.data.model.Site
 import br.com.fieldcompanion.data.model.SiteCounts
 import br.com.fieldcompanion.data.model.SiteDownload
+import br.com.fieldcompanion.data.model.SiteImportOrigin
 import br.com.fieldcompanion.data.model.SiteRegion
 import br.com.fieldcompanion.store.OfflineDownloadPreferences
 import br.com.fieldcompanion.ui.screens.OfflineSitesScreen
@@ -110,6 +111,21 @@ class OfflineSitesScreenshotTest {
         }
     }
 
+    @Test fun importAsksForThePackageFileAndItsCode() = ScreenVariant.entries.forEach { variant ->
+        val repository = OfflineSitesFixture(online = false)
+        showScreen(variant, { OfflineSitesScreen(repository) }) {
+            val importAction = label(R.string.offline_sites_import)
+            waitForText(importAction)
+            compose.onNodeWithContentDescription(importAction).performClick()
+            waitForText(label(R.string.site_import_intro))
+            compose.onNode(hasText(label(R.string.site_import_import)) and hasAnyAncestor(isDialog())).assertIsNotEnabled()
+            captureScreen("offline-sites-import", variant)
+            compose.onNode(hasText(label(R.string.cancel)) and hasAnyAncestor(isDialog())).performClick()
+            compose.waitForIdle()
+            compose.onNode(hasText(label(R.string.site_import_intro))).assertDoesNotExist()
+        }
+    }
+
     @Test fun deleteAllRequiresConfirmationAndKeepsTheWorkListNotice() = ScreenVariant.entries.forEach { variant ->
         val repository = OfflineSitesFixture(savedCopies = SAVED)
         showScreen(variant, { OfflineSitesScreen(repository) }) {
@@ -178,7 +194,8 @@ private val WAREHOUSE = Site(300, "West Warehouse", "")
 private val SYNC = java.time.Instant.parse("2026-02-06T13:30:00Z").toEpochMilli()
 private val SAVED = listOf(
     DownloadedSite(HQ, SYNC, 12_500_000, SiteCounts(24, 4)),
-    DownloadedSite(BRANCH, SYNC, 3_700_000, SiteCounts(12, 2)),
+    // Imported from a site package (issue #16): labelled with its import and export, not as a sync.
+    DownloadedSite(BRANCH, SYNC, 3_700_000, SiteCounts(12, 2), importOrigin = SiteImportOrigin(SYNC + 3_600_000, "field.admin")),
 )
 private val CATALOG = listOf(CatalogSite(HQ, WEST), CatalogSite(BRANCH, NORTH), CatalogSite(WAREHOUSE, WEST))
 

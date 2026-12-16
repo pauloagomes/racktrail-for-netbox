@@ -76,6 +76,7 @@ private fun hasCamera(context: Context) =
 fun LabelScanner(
     onCode: (String) -> Unit,
     onClose: () -> Unit,
+    hint: String = stringResource(R.string.scan_hint),
     cameraPreview: @Composable ((String) -> Unit) -> Unit = { CameraPreview(it) },
 ) {
     PresentActivityOverlay {
@@ -83,7 +84,7 @@ fun LabelScanner(
             Box(Modifier.fillMaxSize()) {
                 cameraPreview(onCode)
                 Text(
-                    stringResource(R.string.scan_hint),
+                    hint,
                     style = Field.type.sub,
                     color = Color.White,
                     textAlign = TextAlign.Center,

@@ -86,4 +86,10 @@ private fun formatSync(res: Resources, locale: Locale, millis: Long, now: Long):
     }
 }
 
+/** A full date and time in the phone's locale, for a time read inside a sentence. */
+@Composable
+fun formatDateTime(millis: Long): String =
+    java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT, LocalConfiguration.current.locales[0])
+        .format(java.util.Date(millis))
+
 fun isStale(millis: Long, now: Long = System.currentTimeMillis()) = now - millis > 86_400_000L

@@ -8,6 +8,7 @@ import br.com.fieldcompanion.data.model.DownloadEvent
 import br.com.fieldcompanion.data.model.PlanBackground
 import br.com.fieldcompanion.data.model.PortKind
 import br.com.fieldcompanion.data.model.SiteImportError
+import br.com.fieldcompanion.data.model.SiteImportOrigin
 import br.com.fieldcompanion.data.model.SiteImportResult
 import br.com.fieldcompanion.data.model.SitePackageFile
 import br.com.fieldcompanion.data.scan.SiteImportQrCode
@@ -187,14 +188,17 @@ class SitePackageImportTest {
         assertEquals(SiteImportResult.Imported(1, "Fictitious HQ", EXPORTED_AT, "field.tech"), r.import(bytes))
         assertEquals(sent, netbox.requests.size)
 
-        assertEquals(downloaded.site(1), imported.site(1))
+        // The same copy, except that the imported one says where it came from.
+        val origin = SiteImportOrigin(EXPORTED_AT, "field.tech")
+        assertEquals(origin, imported.site(1)!!.importOrigin)
+        assertEquals(downloaded.site(1), imported.site(1)!!.copy(importOrigin = null))
         for (device in listOf(100L, 101L, 102L)) {
             assertEquals(downloaded.devicePorts(1, device), imported.devicePorts(1, device))
             assertEquals(downloaded.deviceAddresses(1, device), imported.deviceAddresses(1, device))
         }
         for (cable in listOf(500L, 501L)) assertEquals(downloaded.terminations(1, cable), imported.terminations(1, cable))
         assertEquals(downloaded.mappingsOfFront(1, 3000), imported.mappingsOfFront(1, 3000))
-        assertEquals(downloaded.downloadedSites(), imported.downloadedSites())
+        assertEquals(downloaded.downloadedSites().map { it.copy(importOrigin = origin) }, imported.downloadedSites())
         assertEquals(EXPORTED_AT, r.downloads.value.getValue(1).syncedAtMillis)
 
         // Offline, the imported copy traces like NetBox does.
@@ -256,8 +260,15 @@ class SitePackageImportTest {
         val bytes = export()
         assertEquals(SiteImportResult.OlderThanCopy(1, "Fictitious HQ", EXPORTED_AT, EXPORTED_AT + 3_600_000), r.import(bytes))
         assertEquals(EXPORTED_AT + 3_600_000, store.site(1)!!.syncedAtMillis)
+        now = EXPORTED_AT + 7_200_000
         assertTrue(r.import(bytes, replace = true) is SiteImportResult.Imported)
         assertEquals(EXPORTED_AT, store.site(1)!!.syncedAtMillis)
+        assertEquals(SiteImportOrigin(EXPORTED_AT + 7_200_000, "field.tech"), store.downloadedSites().single().importOrigin)
+
+        // A download replaces the imported copy and its label.
+        online.value = true
+        r.download(1)
+        assertEquals(null, store.downloadedSites().single().importOrigin)
     }
 
     @Test fun anotherFileOrKeyIsRefused() = runBlocking {

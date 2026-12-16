@@ -16,6 +16,13 @@ fun interface SitePackageFile {
     fun open(): InputStream
 }
 
+/**
+ * Where an imported copy came from, so the screen can tell it from a sync: the copy's sync time is
+ * the export time, [importedAtMillis] is when the phone imported it and [exportedBy] the NetBox user
+ * who exported it. Null on a copy downloaded from NetBox.
+ */
+data class SiteImportOrigin(val importedAtMillis: Long, val exportedBy: String)
+
 /** Why a package was not imported. The saved copy of the site, if any, is never touched. */
 enum class SiteImportError {
     /** This repository has no NetBox session (sample data): there is nothing to tie the copy to. */

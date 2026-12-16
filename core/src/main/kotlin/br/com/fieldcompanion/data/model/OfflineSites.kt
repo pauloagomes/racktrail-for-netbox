@@ -122,6 +122,8 @@ data class DownloadedSite(
      * can suggest a refresh.
      */
     val fullCopy: Boolean = true,
+    /** Set when the copy was imported from a site package: the screen labels it as such. */
+    val importOrigin: SiteImportOrigin? = null,
 ) {
     val siteId: Long get() = site.id
 }

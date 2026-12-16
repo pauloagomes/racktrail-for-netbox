@@ -17,6 +17,7 @@ import br.com.fieldcompanion.data.model.PlanBackground
 import br.com.fieldcompanion.data.model.Rack
 import br.com.fieldcompanion.data.model.RackFace
 import br.com.fieldcompanion.data.model.Site
+import br.com.fieldcompanion.data.model.SiteImportOrigin
 import br.com.fieldcompanion.data.model.TileStatus
 import br.com.fieldcompanion.data.model.TileTarget
 import br.com.fieldcompanion.data.model.TileType
@@ -44,7 +45,10 @@ internal object Codecs {
     fun toRows(s: SiteSnapshot): SiteRows {
         val siteId = s.site.id
         return SiteRows(
-            site = SiteEntity(siteId, s.site.name, s.site.area, s.syncedAtMillis),
+            site = SiteEntity(
+                siteId, s.site.name, s.site.area, s.syncedAtMillis,
+                importedAtMillis = s.importOrigin?.importedAtMillis, exportedBy = s.importOrigin?.exportedBy,
+            ),
             devices = s.devices.map { d ->
                 DeviceEntity(
                     d.id, siteId, d.name, d.role.id, d.role.slug, d.role.name, d.rackId, d.position, d.uHeight,
@@ -87,7 +91,14 @@ internal object Codecs {
         tiles = r.tiles.map(::tile),
         backgroundFiles = r.floorPlans.mapNotNull { p -> p.backgroundFile?.let { p.id to it } }.toMap(),
         locations = r.locations.map { SiteLocation(it.id, it.name, it.parentId) },
+        importOrigin = r.site.importOrigin(),
     ).normalized()
+
+    /** Both columns are written together; a row with only one of them is not an imported copy. */
+    fun SiteEntity.importOrigin(): SiteImportOrigin? {
+        val at = importedAtMillis ?: return null
+        return SiteImportOrigin(at, exportedBy ?: return null)
+    }
 
     fun device(e: DeviceEntity) = Device(
         id = e.id, name = e.name, role = DeviceRole(e.roleId, e.roleSlug, e.roleName), siteId = e.siteId,

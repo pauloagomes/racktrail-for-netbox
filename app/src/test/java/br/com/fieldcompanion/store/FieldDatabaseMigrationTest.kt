@@ -7,6 +7,7 @@ import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -29,7 +30,7 @@ class FieldDatabaseMigrationTest {
     private val context get() = ApplicationProvider.getApplicationContext<Application>()
 
     @Test fun twoToThreeKeepsTheSavedCopiesAndTheWorkList() {
-        createVersion2 { db ->
+        createVersion(2) { db ->
             db.execSQL("INSERT INTO sites (id, name, area, synced_at) VALUES (1, 'HQ', 'Comms room', 1000)")
             db.execSQL(
                 "INSERT INTO devices (id, site_id, name, role_id, role_slug, role_name, rack_id, position, u_height, face, primary_ip, asset_tag) " +
@@ -42,10 +43,11 @@ class FieldDatabaseMigrationTest {
                     "VALUES (100, 0, 1, 'SW-CORE-01', 1, 'HQ', 'Core Rack 01', 36, 1)",
             )
         }
-        val room = Room.databaseBuilder(context, FieldDatabase::class.java, DB).addMigrations(MIGRATION_2_3).allowMainThreadQueries().build()
+        val room = Room.databaseBuilder(context, FieldDatabase::class.java, DB)
+            .addMigrations(MIGRATION_2_3, MIGRATION_3_4).allowMainThreadQueries().build()
         try {
-            val db = room.openHelper.writableDatabase // runs the migration and Room's schema check
-            assertEquals(3, db.version)
+            val db = room.openHelper.writableDatabase // runs the migrations and Room's schema check
+            assertEquals(4, db.version)
             db.query("SELECT name, synced_at, full_copy FROM sites").use { c ->
                 assertTrue(c.moveToFirst())
                 assertEquals("HQ", c.getString(0))
@@ -69,17 +71,55 @@ class FieldDatabaseMigrationTest {
         }
     }
 
-    /** Creates [DB] as Room's schema 2 did, from the exported 2.json (tables, indexes, identity). */
-    private fun createVersion2(fill: (SupportSQLiteDatabase) -> Unit) {
+    /**
+     * Schema 3 → 4 (issue #16) adds where an imported copy came from. Copies saved before it are
+     * downloads: they keep their rows and read back without an import origin.
+     */
+    @Test fun threeToFourKeepsTheCopiesAsDownloads() {
+        createVersion(3) { db ->
+            db.execSQL("INSERT INTO sites (id, name, area, synced_at, full_copy) VALUES (1, 'HQ', 'Comms room', 1000, 1)")
+            db.execSQL(
+                "INSERT INTO ports (site_id, kind, id, device_id, name, sort_index) VALUES (1, 'INTERFACE', 1000, 100, 'Gi0/0', 0)",
+            )
+            db.execSQL(
+                "INSERT INTO work_items (device_id, sort_order, checked, device_name, site_id, site_name, rack_name, rack_position, u_height) " +
+                    "VALUES (100, 0, 0, 'SW-CORE-01', 1, 'HQ', NULL, NULL, 1)",
+            )
+        }
+        val room = Room.databaseBuilder(context, FieldDatabase::class.java, DB).addMigrations(MIGRATION_3_4).allowMainThreadQueries().build()
+        try {
+            val db = room.openHelper.writableDatabase // runs the migration and Room's schema check
+            assertEquals(4, db.version)
+            db.query("SELECT name, synced_at, full_copy, imported_at, exported_by FROM sites").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals("HQ", c.getString(0))
+                assertEquals(1000L, c.getLong(1))
+                assertEquals(1, c.getInt(2))
+                assertTrue(c.isNull(3))
+                assertTrue(c.isNull(4))
+            }
+            fun count(sql: String) = db.query(sql).use { c -> c.moveToFirst(); c.getInt(0) }
+            assertEquals(1, count("SELECT COUNT(*) FROM ports"))
+            assertEquals(1, count("SELECT COUNT(*) FROM work_items"))
+            val site = runBlocking { room.dao().site(1) }!!
+            assertEquals(null, with(Codecs) { site.importOrigin() })
+        } finally {
+            room.close()
+            context.deleteDatabase(DB)
+        }
+    }
+
+    /** Creates [DB] as Room's schema [version] did, from the exported JSON (tables, indexes, identity). */
+    private fun createVersion(version: Int, fill: (SupportSQLiteDatabase) -> Unit) {
         fun JSONArray.objects() = (0 until length()).map { getJSONObject(it) }
-        val schema = JSONObject(File(SCHEMA_2).readText()).getJSONObject("database")
+        val schema = JSONObject(File("$SCHEMAS/$version.json").readText()).getJSONObject("database")
         val statements = schema.getJSONArray("entities").objects().flatMap { entity ->
             val table = entity.getString("tableName")
             val indices = entity.optJSONArray("indices")?.objects().orEmpty().map { it.getString("createSql") }
             (listOf(entity.getString("createSql")) + indices).map { it.replace(TABLE_NAME, table) }
         } + schema.getJSONArray("setupQueries").let { q -> (0 until q.length()).map { q.getString(it) } }
         val config = SupportSQLiteOpenHelper.Configuration.builder(context).name(DB)
-            .callback(object : SupportSQLiteOpenHelper.Callback(2) {
+            .callback(object : SupportSQLiteOpenHelper.Callback(version) {
                 override fun onCreate(db: SupportSQLiteDatabase) = statements.forEach(db::execSQL)
                 override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
             })
@@ -95,7 +135,7 @@ class FieldDatabaseMigrationTest {
     private companion object {
         const val DB = "migration-test.db"
         /** Tests run in the module directory. */
-        const val SCHEMA_2 = "schemas/br.com.fieldcompanion.store.FieldDatabase/2.json"
+        const val SCHEMAS = "schemas/br.com.fieldcompanion.store.FieldDatabase"
         const val TABLE_NAME = "\${TABLE_NAME}"
     }
 }

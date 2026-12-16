@@ -138,6 +138,7 @@ class InMemoryLocalStore : LocalStore {
             DownloadedSite(
                 snapshot.site, snapshot.syncedAtMillis, sizeBytes = null,
                 counts = c?.countsOn(snapshot.counts) ?: snapshot.counts, fullCopy = c != null,
+                importOrigin = snapshot.importOrigin,
             )
         }
             .sortedWith(compareBy({ it.site.name }, { it.siteId }))
