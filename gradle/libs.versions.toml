@@ -38,6 +38,10 @@ androidxTestExtJunit = "1.2.1"
 roborazzi = "1.60.0"
 robolectric = "4.14.1"
 bouncycastle = "1.87"
+# Site packages (issue #16): streaming AEAD (AES256_GCM_HKDF_1MB) shared with the NetBox export
+# plugin (Tink for Python). tink-android is a plain JAR (protobuf shaded inside) that also runs on the
+# JVM, so :netbox tests use the same artifact the APK ships.
+tink = "1.24.0"
 
 [libraries]
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
@@ -77,6 +81,7 @@ androidx-test-ext-junit = { group = "androidx.test.ext", name = "junit", version
 androidx-compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
 bouncycastle = { group = "org.bouncycastle", name = "bcprov-jdk18on", version.ref = "bouncycastle" }
+tink-android = { group = "com.google.crypto.tink", name = "tink-android", version.ref = "tink" }
 roborazzi = { group = "io.github.takahirom.roborazzi", name = "roborazzi", version.ref = "roborazzi" }
 roborazzi-compose = { group = "io.github.takahirom.roborazzi", name = "roborazzi-compose", version.ref = "roborazzi" }
 

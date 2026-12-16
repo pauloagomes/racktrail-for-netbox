@@ -1,0 +1,22 @@
+{
+  "comment": "Fictitious site used by the cross-language test vectors (issue #16). Both writers produce a package of exactly these records; both readers check them. Both are for one fictitious phone, whose test-only private key is phone-test-key.pem.",
+  "phone": "b7eff8c449f29a7cae6b438a394d01c0c2a2a7448a9a3141c7f0ff49bb1b109e",
+  "header": {
+    "instance": {"url": "https://netbox.example.test/", "id": "vector-instance"},
+    "site": {"id": 1, "name": "Fictitious HQ"},
+    "exported_at": "2026-12-16T12:00:00Z",
+    "expires_at": "2026-12-23T12:00:00Z",
+    "exported_by": "field.tech"
+  },
+  "records": [
+    {"type": "site", "object": {"id": 1, "name": "Fictitious HQ", "description": "Vector site, ação ü 日本"}},
+    {"type": "location", "object": {"id": 7, "name": "1st floor", "site": {"id": 1}, "parent": null}},
+    {"type": "rack", "object": {"id": 3, "name": "R1", "site": {"id": 1}, "u_height": 42.0, "location": {"id": 7}}},
+    {"type": "device_type", "object": {"id": 9, "u_height": 1.0}},
+    {"type": "device", "object": {"id": 100, "name": "RT-01", "display": "RT-01", "site": {"id": 1}, "rack": {"id": 3}, "position": 10.0, "face": {"value": "front"}, "device_type": {"id": 9}}},
+    {"type": "interface", "object": {"id": 1000, "name": "Gi0/0", "device": {"id": 100}, "cable": null, "link_peers": []}},
+    {"type": "ip_address", "object": {"id": 600, "address": "192.0.2.1/24", "assigned_object_type": "dcim.interface", "assigned_object_id": 1000, "assigned_object": {"id": 1000, "device": {"id": 100}}}},
+    {"type": "floorplan", "object": {"id": 50, "name": "Ground floor", "site": {"id": 1}, "grid_width": 10, "grid_height": 10, "tile_size": 40}},
+    {"type": "background", "floorplan": 50, "content_type": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAAA=="}
+  ]
+}

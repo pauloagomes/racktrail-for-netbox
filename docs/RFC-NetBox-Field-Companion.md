@@ -128,7 +128,54 @@ Before downloading, the app shows an estimate built from NetBox's `count` (`?lim
 
 Allow **Update** while connected and **Delete** for a saved copy. Replace each site's saved data only after its entire refresh completes. If a refresh fails, keep the previous complete copy and its recorded sync time. Keep the downloaded inventory encrypted in app-private storage and clear it on sign-out. Confirm the company's retention and mobile-device requirements before storing production data.
 
+**Site packages (issue #16, in progress; decisions and rules in §8.2).** Where a phone can't reach NetBox (a network that blocks it, a site without coverage), an administrator exports one site from NetBox as an encrypted package for the phones registered to receive it. The app imports it without any connection, signed in to the same NetBox instance or in packages-only mode, which needs no account; the package expires after 7 days by default, 30 at most. The import checks everything before writing, uses the download's own mapping and atomic swap, and records the export time as the copy's sync time. Format and checks: [site-package-format.md](site-package-format.md). The app-side reader and import are done; the NetBox export plugin and the import screens follow.
+
 **Offline sites management (issue #4).** Account, Find and the offline card on Racks open the same management screen. The online catalog is paginated and filtered by name or region. A saved copy is shown with its sync time, size and inventory counts. Download confirmation shows size and time estimates and available space. Updating or deleting one or all copies asks for confirmation. Deleting copies keeps the work list. Jobs show per-site stage and percentage with Cancel, and Account can require an unmetered connection for newly queued work.
+
+### 8.2 Site packages (issue #16)
+
+A site package lets a technician carry one site's inventory to a phone that never reaches NetBox: a network that blocks it, a site without coverage, a phone that is never allowed on the management network. This section records the decisions on the issue's open questions and the rules both sides follow; the byte-level format is in [site-package-format.md](site-package-format.md).
+
+**Decisions**
+
+| Question | Decision | Why |
+|---|---|---|
+| Session model | **Option B, with registered phones.** A phone that can't reach NetBox uses the app in **packages-only mode**: no NetBox account, read-only, only the sites imported from packages. The first package ties the mode to its NetBox instance; packages from another instance are refused, and leaving the mode deletes the copies. A phone signed in to NetBox can import packages from its own instance too. | The phone may never connect to the server, so a session can't be required. Option B without registration would make the file and its import code a credential that opens on any phone; binding each package to registered phones removes that. |
+| Phone registration | Each phone has its own key pair, made in the Android Keystore. The app shows the public key as a **registration code** (a QR code and text) with a short fingerprint; an administrator adds it in the plugin under a name, typing the fingerprint shown on the phone to confirm it. Packages are encrypted for the phones chosen at export, and open only on them. | The private key never leaves the phone's Keystore, so a copied file opens nowhere else. Registration needs no network on the phone: the code is public and can travel by any channel, and the typed fingerprint catches a code swapped on the way. |
+| Plugin or standalone exporter | **NetBox plugin** `netbox_racktrail`, with **Export for RackTrail** on the site page, a list of registered phones, and the `racktrail_export` and `racktrail_phone` management commands. | Best experience for administrators. The plugin reads through NetBox's own REST API views, so the objects are what the app already maps from a download; the Python side only writes them. Cross-language test vectors and a package exported from a real NetBox keep both sides in step. |
+| Expiry and retention | A package is valid for **7 days by default and 30 at most** (plugin settings `default_validity_days`, `max_validity_days`). The server deletes its copy of the file at expiry. In packages-only mode the imported copy is **deleted when its package expires** (while the app is open, or before it shows anything the next time it opens); with a NetBox session it is kept like a downloaded copy, until it is updated, deleted or the user signs out. | In packages-only mode nothing else ever ends a copy: there is no account to sign out of or revoke. |
+| Who may export and register | A dedicated permission, **add** on *site package export*, on top of **view** on the inventory, to export; **add** on *RackTrail phone* to register a phone, and **change** to revoke one. A package holds only what the exporting user may view, and every export is listed with its user, site, phones and expiry. | Exporting a whole site is a bulk read that leaves NetBox, and registering a phone decides where packages can be read, so both are granted on purpose, not with view access alone. |
+
+**Phone key and registration**
+
+- The app makes an RSA 3072 key pair in the Android Keystore (hardware-backed where the phone has it), for decryption with OAEP (SHA-256). The private key can't be exported, and from Android 9 it works only while the phone is unlocked. The app asks for a screen lock (PIN, pattern or password) before it makes the key.
+- The phone's id is the SHA-256 of its public key. Its fingerprint, the first 16 hex digits in four groups (`AB12 CD34 EF56 7890`), is shown on the phone and in NetBox.
+- The registration code is `racktrail-phone:v1?k=<public key, base64url>&m=<phone model>`. The app shows it as a QR code and can share it as text; the plugin takes it pasted or read with a camera, and refuses it unless the fingerprint typed by the administrator matches.
+- Revoking a phone stops new exports to it and deletes the files still waiting on the server for it. Packages already handed over stay readable on it until they expire.
+- Uninstalling the app, clearing its data or removing the phone's screen lock can delete the key; the phone then shows a new code and must be registered again.
+
+**Package**
+
+- One random 256-bit key per export, never stored in NetBox. The file carries it wrapped (RSA-OAEP) once for each chosen phone, at most 64.
+- The file is an 8-byte magic, the list of recipient phones, then Tink streaming AEAD (`AES256_GCM_HKDF_1MB`) over gzip-compressed NDJSON, authenticated together with the magic and the recipient list. The first line is the header (format version, NetBox URL and instance id, site, export and expiry times, exporting user), then the site's records in a fixed order, then an `end` record with counts. Truncation and any changed byte fail authentication.
+- The export reads every object in one database transaction (repeatable read on PostgreSQL), so a package is a consistent snapshot of the site, which the paged download can't promise.
+- Limits, the same on both sides: 512 MiB file, 1 GiB decompressed body, 1,200,000 records, 10 MiB per floor plan background. The plugin refuses an export the app would refuse, and leaves out (and reports) a background the app wouldn't take.
+
+**Import on the phone**
+
+- The technician picks the file with the system file picker. There is no import code: the package opens only with the key of a phone it was exported for.
+- Before anything is written, the app checks the format and version, that the package is for this phone, the key, the NetBox instance, the expiry and the data, the same checks a download's data goes through. Each failure has its own message and leaves the copy already on the phone untouched. No plaintext is written to disk: records go straight into the download's staging area and are swapped in at the end.
+- A package older than the copy on the phone is imported only after the technician confirms.
+- The copy records the export time as its sync time, and its card says **Imported** with the import time, the exporting user and, in packages-only mode, when it expires. After a successful import the app offers to delete the package file.
+- Packages-only mode is locked with the phone's own screen lock or biometrics when the app starts and after 5 minutes in the background.
+- Expiry uses the phone's clock, but the app keeps the latest time it has seen: setting the clock back neither revives an expired package nor delays the deletion of a copy.
+
+**Risks**
+
+- A registered phone that is lost while unlocked, or with a known screen lock, exposes the sites imported on it until they expire; revoking it only stops new exports. Short validity limits this.
+- An exported package outlives the exporting user's token and permissions; expiry is the only limit.
+- A changed clock can still make a package look expired too early, or let one be imported before the phone has seen the real time; the latest-time rule only stops turning the clock back.
+- Keys on phones without secure hardware are kept by the Android Keystore in software.
 
 ## 9. Ping and diagnostics
 
@@ -183,7 +230,7 @@ Before upload, a preview shows the photo with an identification stamp: a semi-tr
 5. What authentication method and device-management requirements does the company require for Android access?
 6. What is the representative real-world trace path (for example, IP → router interface → patch panel → rack)?
 
-7. Which sites should be included in the offline pilot, and how long may a downloaded copy be kept on the phone?
+7. Which sites should be included in the offline pilot, and how long may a downloaded copy be kept on the phone? Site packages (issue #16) expire after 7 days by default and 30 at most; the copy imported from one is kept like a downloaded copy while signed in, and deleted at expiry in packages-only mode.
 
 ## 13. Suggested implementation sequence
 
