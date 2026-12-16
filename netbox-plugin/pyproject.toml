@@ -12,8 +12,8 @@ requires-python = ">=3.10"
 dependencies = [
     # The same streaming AEAD as the app (tink-android).
     "tink>=1.10,<2",
-    # The import code's QR, as SVG (no image libraries).
-    "qrcode>=7.4,<9",
+    # RSA-OAEP: the package key is wrapped for each registered phone.
+    "cryptography>=42",
 ]
 
 [tool.setuptools]

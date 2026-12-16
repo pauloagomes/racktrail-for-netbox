@@ -32,12 +32,14 @@ from django.utils import timezone
 from ipam.models import IPAddress
 from users.models import ObjectPermission
 
-from racktrail_package import parse_import_uri, read_package
-from racktrail_package.format import file_fingerprint
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+from racktrail_package import read_package
 
 from netbox_racktrail import export
 from netbox_racktrail.export import ExportError, export_site, normalize_url, purge_expired
-from netbox_racktrail.models import SitePackageExport
+from netbox_racktrail.models import RackTrailPhone, SitePackageExport
 
 URL = "https://netbox.example.test/"
 PNG = (
@@ -47,12 +49,18 @@ PNG = (
 HAS_MAPS = apps.is_installed("netbox_map")
 
 
-def read(path, code):
-    key, fingerprint = parse_import_uri(code)
+# Fictitious phones' keys, made once (RSA 3072 takes a moment). Test-only.
+PHONE_KEY = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+OTHER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+
+
+def public_der(private_key) -> bytes:
+    return private_key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+
+def read(path, private_key=PHONE_KEY):
     with open(path, "rb") as handle:
-        assert file_fingerprint(handle) == fingerprint
-    with open(path, "rb") as handle:
-        return list(read_package(handle, key))
+        return list(read_package(handle, private_key))
 
 
 def by_type(records):
@@ -104,6 +112,17 @@ class ExportTestBase(TestCase):
         cls.cable.save()
         cls.ip = IPAddress.objects.create(address="192.0.2.10/24", assigned_object=cls.if1, dns_name="sw-01.example.test")
         IPAddress.objects.create(address="198.51.100.9/24")  # unassigned: not in the package
+        cls.phone = cls.make_phone("Field phone 1", PHONE_KEY)
+        cls.other_phone = cls.make_phone("Field phone 2", OTHER_KEY)
+
+    @classmethod
+    def make_phone(cls, name, private_key):
+        from racktrail_package import phone_id
+
+        der = public_der(private_key)
+        return RackTrailPhone.objects.create(
+            name=name, model="Fictitious A1", phone_id=phone_id(der), public_key=der, registered_by_name="field.admin"
+        )
 
     def setUp(self):
         self.media = tempfile.mkdtemp()
@@ -127,13 +146,14 @@ class ExportTestBase(TestCase):
     def export(self, user=None, **kwargs):
         kwargs.setdefault("instance_url", URL)
         kwargs.setdefault("days", 7)
+        kwargs.setdefault("phones", [self.phone])
         return export_site(user or self.admin, self.site.pk, **kwargs)
 
 
 class ExportContentTest(ExportTestBase):
     def test_the_package_holds_the_site_as_the_api_shows_it(self):
         result = self.export()
-        records = read(result.path, result.import_code)
+        records = read(result.path)
         header = records[0]
         self.assertEqual("header", header["type"])
         self.assertEqual(URL, header["instance"]["url"])
@@ -177,23 +197,58 @@ class ExportContentTest(ExportTestBase):
         self.assertEqual(3, end["counts"]["device"])
         self.assertEqual(end["counts"], result.record.counts)
 
-    def test_the_record_keeps_no_key(self):
-        result = self.export()
+    def test_the_record_lists_its_phones_and_keeps_no_key(self):
+        captured = []
+        original = export.new_key
+
+        def capture():
+            captured.append(original())
+            return captured[-1]
+
+        export.new_key = capture
+        try:
+            result = self.export(phones=[self.phone, self.other_phone])
+        finally:
+            export.new_key = original
         record = SitePackageExport.objects.get()
         self.assertEqual(record, result.record)
         self.assertEqual(os.path.getsize(result.path), record.size)
-        key, fingerprint = parse_import_uri(result.import_code)
-        self.assertEqual(fingerprint, record.fingerprint)
-        stored = " ".join(str(v) for v in SitePackageExport.objects.values().get().values())
-        self.assertNotIn(result.import_code.split("k=")[1].split("&")[0], stored)
+        self.assertEqual(["Field phone 1", "Field phone 2"], record.phone_names)
+        self.assertEqual({self.phone, self.other_phone}, set(record.phones.all()))
+        stored = repr(SitePackageExport.objects.values().get())
+        self.assertNotIn(captured[0].hex(), stored)
+        with open(result.path, "rb") as handle:
+            self.assertNotIn(captured[0], handle.read())
         self.assertEqual("field.admin", record.username)
         self.assertEqual(oct(0o600), oct(os.stat(result.path).st_mode & 0o777))
+        self.assertEqual("end", read(result.path, OTHER_KEY)[-1]["type"])
 
-    def test_each_export_has_its_own_key(self):
+    def test_a_package_opens_only_on_its_phones(self):
+        result = self.export()
+        from racktrail_package import PackageError
+
+        with self.assertRaises(PackageError):
+            read(result.path, OTHER_KEY)
+        stranger = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+        with self.assertRaises(PackageError):
+            read(result.path, stranger)
+
+    def test_a_package_needs_active_phones(self):
+        with self.assertRaisesRegex(ExportError, "at least one"):
+            self.export(phones=[])
+        revoked = self.make_phone("Lost phone", rsa.generate_private_key(public_exponent=65537, key_size=3072))
+        revoked.revoked = timezone.now()
+        revoked.save()
+        with self.assertRaisesRegex(ExportError, "revoked"):
+            self.export(phones=[self.phone, revoked])
+        self.assertFalse(SitePackageExport.objects.exists())
+
+    def test_each_export_is_its_own_file(self):
         first = self.export()
         second = self.export()
-        self.assertNotEqual(parse_import_uri(first.import_code)[0], parse_import_uri(second.import_code)[0])
         self.assertNotEqual(first.record.file_id, second.record.file_id)
+        with open(first.path, "rb") as a, open(second.path, "rb") as b:
+            self.assertNotEqual(a.read(), b.read())
 
     def test_only_https_base_urls(self):
         self.assertEqual("https://netbox.example.test/", normalize_url("https://NetBox.example.test/api/"))
@@ -211,7 +266,7 @@ class ExportContentTest(ExportTestBase):
                 self.export(days=days)
         self.assertFalse(SitePackageExport.objects.exists())
         now = timezone.now().replace(microsecond=0)
-        record = export_site(self.admin, self.site.pk, instance_url=URL, days=30, now=now).record
+        record = export_site(self.admin, self.site.pk, instance_url=URL, days=30, phones=[self.phone], now=now).record
         self.assertEqual(now + datetime.timedelta(days=30), record.expires_at)
 
     def test_a_failed_export_leaves_no_file(self):
@@ -274,7 +329,7 @@ class PermissionTest(ExportTestBase):
     def test_a_package_holds_only_what_the_user_may_view(self):
         user = self.viewer(device_constraint={"rack__name": "R01"})
         result = self.export(user=user)
-        devices = by_type(read(result.path, result.import_code))["device"]
+        devices = by_type(read(result.path))["device"]
         self.assertEqual({self.sw1.pk, self.panel.pk}, {r["object"]["id"] for r in devices})
         self.assertEqual("field.tech", result.record.username)
 
@@ -297,14 +352,12 @@ class ViewTest(ExportTestBase):
     def test_export_page_download_and_list(self):
         self.client.force_login(self.admin)
         page = reverse("plugins:netbox_racktrail:site_export", kwargs={"pk": self.site.pk})
-        self.assertContains(self.client.get(page), "share them separately")
-        response = self.client.post(page, {"days": 3, "include_backgrounds": "on"})
+        self.assertContains(self.client.get(page), "Field phone 1")
+        response = self.client.post(page, {"days": 3, "include_backgrounds": "on", "phones": [self.phone.pk]})
         self.assertEqual(200, response.status_code)
-        self.assertIn("no-store", response["Cache-Control"])
-        self.assertContains(response, "<svg")
+        self.assertContains(response, "opens only on 1 phone")
+        self.assertNotContains(response, "<svg")
         record = SitePackageExport.objects.get()
-        body = response.content.decode()
-        code = body.split('user-select-all" style="word-break: break-all;">')[1].split("<")[0].replace("&amp;", "&")
         download = self.client.get(reverse("plugins:netbox_racktrail:export_download", kwargs={"file_id": record.file_id}))
         self.assertEqual(200, download.status_code)
         self.assertIn("no-store", download["Cache-Control"])
@@ -313,12 +366,12 @@ class ViewTest(ExportTestBase):
         path = os.path.join(self.media, "downloaded.rtsite")
         with open(path, "wb") as handle:
             handle.write(data)
-        records = read(path, code)
+        records = read(path)
         self.assertEqual(self.site.pk, records[0]["site"]["id"])
 
         listing = self.client.get(reverse("plugins:netbox_racktrail:export_list"))
         self.assertContains(listing, "Fictitious HQ")
-        self.assertNotContains(listing, code.split("k=")[1].split("&")[0])
+        self.assertContains(listing, "Field phone 1")
 
         self.client.post(reverse("plugins:netbox_racktrail:export_delete_file", kwargs={"file_id": record.file_id}))
         record.refresh_from_db()
@@ -340,7 +393,7 @@ class ViewTest(ExportTestBase):
         self.assertNotContains(self.client.get(page), "Export for RackTrail")
         export_page = reverse("plugins:netbox_racktrail:site_export", kwargs={"pk": self.site.pk})
         self.assertEqual(403, self.client.get(export_page).status_code)
-        self.assertEqual(403, self.client.post(export_page, {"days": 7}).status_code)
+        self.assertEqual(403, self.client.post(export_page, {"days": 7, "phones": [self.phone.pk]}).status_code)
 
     def test_someone_elses_package_is_not_downloadable(self):
         record = self.export().record
@@ -357,34 +410,56 @@ class ViewTest(ExportTestBase):
     def test_a_longer_validity_than_allowed_is_refused(self):
         self.client.force_login(self.admin)
         page = reverse("plugins:netbox_racktrail:site_export", kwargs={"pk": self.site.pk})
-        response = self.client.post(page, {"days": 31})
+        response = self.client.post(page, {"days": 31, "phones": [self.phone.pk]})
         self.assertContains(response, "30 days at most")
+        response = self.client.post(page, {"days": 7})
+        self.assertContains(response, "This field is required")
+        self.assertFalse(SitePackageExport.objects.exists())
+
+    def test_without_registered_phones_the_page_asks_for_one(self):
+        RackTrailPhone.objects.update(revoked=timezone.now())
+        self.client.force_login(self.admin)
+        page = reverse("plugins:netbox_racktrail:site_export", kwargs={"pk": self.site.pk})
+        response = self.client.get(page)
+        self.assertContains(response, "No phone is registered yet")
+        self.assertContains(response, reverse("plugins:netbox_racktrail:phone_add"))
+        response = self.client.post(page, {"days": 7, "phones": [self.phone.pk]})
         self.assertFalse(SitePackageExport.objects.exists())
 
 
 class CommandTest(ExportTestBase):
-    def test_the_command_writes_packages_and_prints_their_codes(self):
+    def run_export(self, target, out, phones=("Field phone 1",), **kwargs):
+        kwargs.setdefault("site", ["fictitious-hq"])
+        kwargs.setdefault("user", "field.admin")
+        args = [arg for name in phones for arg in ("--phone", name)]
+        call_command("racktrail_export", *args, output_dir=target, days=2, stdout=out, **kwargs)
+
+    def test_the_command_writes_packages_for_named_phones(self):
         out = io.StringIO()
         target = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, target, True)
-        call_command("racktrail_export", site=["fictitious-hq"], user="field.admin", output_dir=target, days=2, stdout=out)
-        text = out.getvalue()
-        code = text.split("import code: ")[1].strip()
+        self.run_export(target, out)
+        self.assertIn("opens on: Field phone 1", out.getvalue())
+        self.assertNotIn("import code", out.getvalue())
         files = os.listdir(target)
         self.assertEqual(1, len(files))
-        records = read(os.path.join(target, files[0]), code)
+        records = read(os.path.join(target, files[0]))
         self.assertEqual("Fictitious HQ", records[0]["site"]["name"])
         # A second export of the same site in the same minute gets its own file.
-        call_command("racktrail_export", site=["fictitious-hq"], user="field.admin", output_dir=target, days=2, stdout=out)
+        self.run_export(target, out, phones=("Field phone 1", "Field phone 2"))
         self.assertEqual(2, len(os.listdir(target)))
-        second = out.getvalue().split("import code: ")[2].strip()
-        self.assertNotEqual(code, second)
         for name in os.listdir(target):
             self.assertEqual(0o600, os.stat(os.path.join(target, name)).st_mode & 0o777)
         with self.assertRaises(CommandError):
-            call_command("racktrail_export", site=["nowhere"], user="field.admin", output_dir=target)
+            self.run_export(target, out, site=["nowhere"])
         with self.assertRaises(CommandError):
-            call_command("racktrail_export", site=["fictitious-hq"], user="nobody", output_dir=target)
+            self.run_export(target, out, user="nobody")
+        with self.assertRaisesRegex(CommandError, "No registered phone"):
+            self.run_export(target, out, phones=("Unknown phone",))
+        self.other_phone.revoked = timezone.now()
+        self.other_phone.save()
+        with self.assertRaisesRegex(CommandError, "revoked"):
+            self.run_export(target, out, phones=("Field phone 2",))
 
 
 if HAS_MAPS:
@@ -400,7 +475,7 @@ if HAS_MAPS:
             FloorPlan.objects.create(site=self.other_site, name="Elsewhere")
             tile = FloorPlanTile.objects.create(floorplan=plan, x_position=1, y_position=2, assigned_object=self.rack)
             result = self.export()
-            types = by_type(read(result.path, result.import_code))
+            types = by_type(read(result.path))
             self.assertEqual({plan.pk, text_plan.pk}, {r["object"]["id"] for r in types["floorplan"]})
             self.assertEqual([tile.pk], [r["object"]["id"] for r in types["floorplan_tile"]])
             self.assertEqual(1, len(types["background"]))
@@ -409,4 +484,4 @@ if HAS_MAPS:
             self.assertEqual(1, result.skipped_backgrounds)
 
             without = self.export(include_backgrounds=False)
-            self.assertNotIn("background", by_type(read(without.path, without.import_code)))
+            self.assertNotIn("background", by_type(read(without.path)))

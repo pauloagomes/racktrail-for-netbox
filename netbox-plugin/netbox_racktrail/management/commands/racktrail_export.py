@@ -6,17 +6,21 @@ from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
 
 from ...export import ExportError, download_name, export_site, setting
+from ...models import RackTrailPhone
 
 
 class Command(BaseCommand):
     help = (
         "Export sites as encrypted RackTrail packages, as a NetBox user (who sees only what that "
-        "user may view). Prints each package's import code: share it separately from the file."
+        "user may view), for registered phones. Each package opens only on those phones."
     )
 
     def add_arguments(self, parser):
         parser.add_argument("--site", action="append", required=True, help="Site id, slug or name (repeatable)")
         parser.add_argument("--user", required=True, help="NetBox username the export runs as")
+        parser.add_argument(
+            "--phone", action="append", required=True, help="Name of a registered phone the package is for (repeatable)"
+        )
         parser.add_argument("--output-dir", required=True, help="Folder for the .rtsite files")
         parser.add_argument("--days", type=int, default=None, help="Validity in days (default: the plugin's)")
         parser.add_argument("--url", default=None, help="NetBox base URL technicians use in the app (https)")
@@ -35,6 +39,14 @@ class Command(BaseCommand):
         if not os.path.isdir(folder):
             raise CommandError(f"{folder} is not a folder")
         days = options["days"] or setting("default_validity_days")
+        phones = []
+        for name in options["phone"]:
+            phone = RackTrailPhone.objects.filter(name=name).first()
+            if phone is None:
+                raise CommandError(f"No registered phone {name!r} (see: manage.py racktrail_phone list)")
+            if phone.revoked:
+                raise CommandError(f"The phone {name!r} is revoked")
+            phones.append(phone)
 
         visible = Site.objects.restrict(user, "view")
         sites = []
@@ -52,12 +64,13 @@ class Command(BaseCommand):
                     site.pk,
                     instance_url=url,
                     days=days,
+                    phones=phones,
                     include_backgrounds=False if options["no_backgrounds"] else None,
                 )
             except ExportError as e:
                 raise CommandError(f"{site}: {e}")
             target = os.path.join(folder, download_name(result.record))
-            # Never replace a file already there: its import code would stop matching it.
+            # Never replace a file already there.
             try:
                 fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             except FileExistsError:
@@ -66,4 +79,4 @@ class Command(BaseCommand):
                 shutil.copyfileobj(source, out)
             self.stdout.write(f"{site}: {target}")
             self.stdout.write(f"  valid until {result.record.expires_at:%Y-%m-%d %H:%M} UTC")
-            self.stdout.write(f"  import code: {result.import_code}")
+            self.stdout.write(f"  opens on: {', '.join(result.record.phone_names)}")

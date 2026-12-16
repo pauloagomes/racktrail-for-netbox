@@ -1,0 +1,2 @@
+tink<2,>=1.10
+cryptography>=42

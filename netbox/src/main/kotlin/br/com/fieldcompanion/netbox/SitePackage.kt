@@ -1,5 +1,7 @@
 package br.com.fieldcompanion.netbox
 
+import br.com.fieldcompanion.data.model.PhoneIds
+import br.com.fieldcompanion.data.model.PhoneKey
 import br.com.fieldcompanion.data.model.SiteImportError
 import com.google.crypto.tink.InsecureSecretKeyAccess
 import com.google.crypto.tink.StreamingAead
@@ -19,7 +21,14 @@ import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
+import java.security.KeyFactory
+import java.security.SecureRandom
+import java.security.interfaces.RSAPublicKey
+import java.security.spec.MGF1ParameterSpec
+import java.security.spec.X509EncodedKeySpec
+import javax.crypto.Cipher
+import javax.crypto.spec.OAEPParameterSpec
+import javax.crypto.spec.PSource
 import java.time.Instant
 import java.time.format.DateTimeParseException
 import java.time.temporal.ChronoUnit
@@ -30,6 +39,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -41,8 +51,11 @@ import kotlinx.serialization.json.put
 /*
  * Site packages, format version 1 (issue #16; docs/site-package-format.md). A package is:
  *
- *   "RTSITE\0" + version byte (1)          8 bytes of plaintext, also the associated data
- *   Tink streaming AEAD AES256_GCM_HKDF_1MB  over the body, with a random 256-bit key per export
+ *   "RTSITE\0" + version byte (1)          8 bytes of plaintext
+ *   length (u16, big-endian) + JSON          the recipient phones, each with the package key
+ *                                            wrapped by its public key (RSA-OAEP SHA-256)
+ *   Tink streaming AEAD AES256_GCM_HKDF_1MB  over the body, with a random 256-bit key per export;
+ *                                            everything before it is the associated data
  *
  * The body is gzip-compressed UTF-8 NDJSON: a header, the data records in a fixed order of types,
  * then an end record with the count of each type. Data records carry the NetBox REST representation
@@ -94,20 +107,63 @@ internal object SitePackageFormat {
         null
     }
 
-    /** SHA-256 of a whole package file (lowercase hex) and its size; stops past [maxBytes]. */
-    fun fingerprint(input: InputStream, maxBytes: Long): Pair<String, Long> {
-        val digest = MessageDigest.getInstance("SHA-256")
+    /** The size of a whole package file; stops past [maxBytes]. */
+    fun size(input: InputStream, maxBytes: Long): Long {
         val buffer = ByteArray(64 * 1024)
         var size = 0L
         while (true) {
             val n = input.read(buffer)
-            if (n < 0) break
+            if (n < 0) return size
             size += n
             if (size > maxBytes) throw SitePackageException(SiteImportError.TOO_LARGE)
-            digest.update(buffer, 0, n)
         }
-        return digest.digest().joinToString("") { "%02x".format(it) } to size
     }
+
+    /** Longest recipient block, and most recipients in it. */
+    const val MAX_RECIPIENT_BYTES = 16 * 1024
+    const val MAX_RECIPIENTS = 64
+    const val MIN_RSA_BITS = 3072
+    const val MAX_RSA_BITS = 4096
+
+    /** RSA-OAEP with SHA-256 and MGF1 with SHA-1: what the Android Keystore supports from Android 6. */
+    val OAEP = OAEPParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA1, PSource.PSpecified.DEFAULT)
+    const val OAEP_TRANSFORMATION = "RSA/ECB/OAEPPadding"
+
+    /** Wraps a package key for one phone ([publicKey]: DER SubjectPublicKeyInfo of an RSA key). */
+    fun wrap(publicKey: ByteArray, key: ByteArray): ByteArray {
+        val rsa = KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(publicKey)) as RSAPublicKey
+        require(rsa.modulus.bitLength() in MIN_RSA_BITS..MAX_RSA_BITS) { "Phone keys are RSA $MIN_RSA_BITS to $MAX_RSA_BITS bits" }
+        return Cipher.getInstance(OAEP_TRANSFORMATION).run {
+            init(Cipher.ENCRYPT_MODE, rsa, OAEP)
+            doFinal(key)
+        }
+    }
+
+    /** The recipient block: each phone's id with the package key wrapped for it. */
+    fun recipientBlock(phones: List<ByteArray>, key: ByteArray): ByteArray {
+        require(phones.size in 1..MAX_RECIPIENTS) { "1 to $MAX_RECIPIENTS phones" }
+        val ids = phones.map(PhoneIds::idOf)
+        require(ids.toSet().size == ids.size) { "A phone is listed twice" }
+        val block = buildJsonObject {
+            put(
+                "recipients",
+                JsonArray(
+                    phones.zip(ids).map { (phone, id) ->
+                        buildJsonObject {
+                            put("phone", id)
+                            put("key", Base64.getEncoder().encodeToString(wrap(phone, key)))
+                        }
+                    },
+                ),
+            )
+        }.toString().toByteArray(StandardCharsets.UTF_8)
+        require(block.size <= MAX_RECIPIENT_BYTES) { "Too many phones" }
+        return block
+    }
+
+    /** The bytes before the encrypted body: magic, block length and block (the associated data). */
+    fun preamble(block: ByteArray): ByteArray =
+        MAGIC + byteArrayOf((block.size ushr 8).toByte(), block.size.toByte()) + block
 
     internal val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 }
@@ -171,11 +227,12 @@ internal sealed interface SitePackageRecord {
  * nothing before [next] returned null. Any problem throws [SitePackageException].
  */
 internal class SitePackageReader(
-    input: InputStream,
-    key: ByteArray,
+    file: InputStream,
+    phoneKey: PhoneKey,
     private val limits: SitePackageLimits = SitePackageLimits(),
 ) : Closeable {
-    private val source = input
+    private val source = file
+    private val input: InputStream = Bounded(file, limits.maxFileBytes)
     private val decrypting: InputStream
     private val body: InputStream
     val header: SitePackageHeader
@@ -198,9 +255,20 @@ internal class SitePackageReader(
                 if (SitePackageFormat.looksLikePackage(head)) SiteImportError.UNSUPPORTED_VERSION else SiteImportError.NOT_A_PACKAGE,
             )
         }
+        val block = readRecipientBlock(input)
+        val wrapped = recipientsOf(block)[phoneKey.phoneId] ?: throw SitePackageException(SiteImportError.NOT_FOR_THIS_PHONE)
+        val key = try {
+            phoneKey.unwrap(wrapped)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            throw SitePackageException(SiteImportError.UNREADABLE)
+        }
+        if (key.size != SitePackageFormat.KEY_BYTES) throw SitePackageException(SiteImportError.UNREADABLE)
+        val associated = SitePackageFormat.preamble(block)
         decrypting = Authenticated(
             try {
-                SitePackageFormat.streamingAead(key).newDecryptingStream(input, SitePackageFormat.MAGIC)
+                SitePackageFormat.streamingAead(key).newDecryptingStream(input, associated).also { key.fill(0) }
             } catch (_: Exception) {
                 throw SitePackageException(SiteImportError.UNREADABLE)
             },
@@ -216,6 +284,48 @@ internal class SitePackageReader(
             limits.maxBodyBytes,
         )
         header = parseHeader(readLine() ?: throw SitePackageException(SiteImportError.INVALID_DATA))
+    }
+
+    private fun readRecipientBlock(input: InputStream): ByteArray = try {
+        val data = DataInputStream(input)
+        val size = data.readUnsignedShort()
+        if (size == 0 || size > SitePackageFormat.MAX_RECIPIENT_BYTES) throw SitePackageException(SiteImportError.UNREADABLE)
+        ByteArray(size).also { data.readFully(it) }
+    } catch (_: EOFException) {
+        throw SitePackageException(SiteImportError.UNREADABLE)
+    } catch (e: SitePackageException) {
+        throw e
+    } catch (_: IOException) {
+        throw SitePackageException(SiteImportError.READ_FAILED)
+    }
+
+    /** Phone id to wrapped key. The block is not authenticated yet: anything odd is UNREADABLE. */
+    private fun recipientsOf(block: ByteArray): Map<String, ByteArray> {
+        fun unreadable(): Nothing = throw SitePackageException(SiteImportError.UNREADABLE)
+        val text = try {
+            StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(block)).toString()
+        } catch (_: CharacterCodingException) {
+            unreadable()
+        }
+        val list = try {
+            (SitePackageFormat.json.parseToJsonElement(text) as? JsonObject)?.get("recipients") as? JsonArray
+        } catch (_: SerializationException) {
+            null
+        } ?: unreadable()
+        if (list.size !in 1..SitePackageFormat.MAX_RECIPIENTS) unreadable()
+        val recipients = LinkedHashMap<String, ByteArray>()
+        for (entry in list) {
+            val obj = entry as? JsonObject ?: unreadable()
+            val phone = obj.string("phone")?.takeIf(PhoneIds::isId) ?: unreadable()
+            val wrapped = try {
+                Base64.getDecoder().decode(obj.string("key") ?: unreadable())
+            } catch (_: IllegalArgumentException) {
+                unreadable()
+            }
+            if (recipients.put(phone, wrapped) != null) unreadable()
+        }
+        return recipients
     }
 
     /** The next data record, or null after a complete, authenticated package. */
@@ -376,15 +486,22 @@ internal class SitePackageReader(
  * [SitePackageFormat.RECORD_TYPES] order. [finish] writes the end record and the final segment,
  * and closes [output]; without it the file never authenticates as complete.
  */
-internal class SitePackageWriter(output: OutputStream, key: ByteArray, header: SitePackageHeader) {
+internal class SitePackageWriter(
+    output: OutputStream,
+    /** The phones the package is for: their public keys, DER SubjectPublicKeyInfo. */
+    phones: List<ByteArray>,
+    header: SitePackageHeader,
+    key: ByteArray = ByteArray(SitePackageFormat.KEY_BYTES).also { SecureRandom().nextBytes(it) },
+) {
     private val encrypting: OutputStream
     private val gzip: GZIPOutputStream
     private val counts = IntArray(SitePackageFormat.RECORD_TYPES.size)
     private var position = 0
 
     init {
-        output.write(SitePackageFormat.MAGIC)
-        encrypting = SitePackageFormat.streamingAead(key).newEncryptingStream(output, SitePackageFormat.MAGIC)
+        val preamble = SitePackageFormat.preamble(SitePackageFormat.recipientBlock(phones, key))
+        output.write(preamble)
+        encrypting = SitePackageFormat.streamingAead(key).newEncryptingStream(output, preamble)
         gzip = GZIPOutputStream(encrypting, 64 * 1024)
         line(
             buildJsonObject {

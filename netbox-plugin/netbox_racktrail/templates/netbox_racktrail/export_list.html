@@ -6,14 +6,14 @@
 <div class="card">
   <div class="card-body">
     <p class="text-muted">
-      Every RackTrail package exported from this NetBox. Keys are never stored. A file is deleted
-      when its package expires, or here.
+      Every RackTrail package exported from this NetBox, and the phones each one opens on. A file
+      is deleted when its package expires, when one of its phones is revoked, or here.
     </p>
   </div>
   <table class="table table-hover">
     <thead>
       <tr>
-        <th>Exported</th><th>Site</th><th>By</th><th>Expires</th><th>Size</th><th>Fingerprint</th><th>File</th>
+        <th>Exported</th><th>Site</th><th>By</th><th>Expires</th><th>Size</th><th>For phones</th><th>File</th>
       </tr>
     </thead>
     <tbody>
@@ -24,7 +24,7 @@
           <td>{{ export.username }}</td>
           <td>{{ export.expires_at|date:"SHORT_DATETIME_FORMAT" }}</td>
           <td>{{ export.size|filesizeformat }}</td>
-          <td><code title="{{ export.fingerprint }}">{{ export.fingerprint|slice:":12" }}…</code></td>
+          <td>{{ export.phone_names|join:", " }}</td>
           <td>
             {% if export.file_deleted %}
               <span class="text-muted">Deleted</span>
