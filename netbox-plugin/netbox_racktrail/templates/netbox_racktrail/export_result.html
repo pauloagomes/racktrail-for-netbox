@@ -1,0 +1,33 @@
+{% extends 'generic/_base.html' %}
+
+{% block title %}RackTrail package for {{ object }}{% endblock %}
+
+{% block content %}
+<div class="row">
+  <div class="col col-md-8">
+    <div class="card">
+      <h2 class="card-header">Download the package</h2>
+      <div class="card-body">
+        <p>
+          Valid until <strong>{{ export.expires_at|date:"SHORT_DATETIME_FORMAT" }}</strong>.
+          {{ export.size|filesizeformat }}. The file is encrypted and stays on this server until then.
+        </p>
+        <p>
+          It opens only on {{ export.phone_names|length }} phone{{ export.phone_names|length|pluralize }}:
+          <strong>{{ export.phone_names|join:", " }}</strong>. Send the file to them any way you like;
+          on any other phone it can't be read.
+        </p>
+        <a href="{% url 'plugins:netbox_racktrail:export_download' file_id=export.file_id %}" class="btn btn-primary">
+          <i class="mdi mdi-download" aria-hidden="true"></i> Download package
+        </a>
+        {% if skipped_backgrounds %}
+          <p class="mt-3 text-muted">
+            {{ skipped_backgrounds }} floor plan background{{ skipped_backgrounds|pluralize }} left out:
+            the app takes PNG, JPEG or WebP images of at most 10 MiB.
+          </p>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

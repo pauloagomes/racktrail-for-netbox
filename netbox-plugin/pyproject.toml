@@ -3,15 +3,27 @@ requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "racktrail-package"
+name = "netbox-racktrail"
 version = "0.1.0"
-description = "RackTrail for NetBox site package format (issue #16): writer and reference reader"
+description = "RackTrail for NetBox: export a site as an encrypted package the app imports offline (issue #16)"
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.10"
-# Tink: the same streaming AEAD as the app (tink-android). cryptography: RSA-OAEP to wrap the
-# package key for each registered phone.
-dependencies = ["tink>=1.10,<2", "cryptography>=42"]
+dependencies = [
+    # The same streaming AEAD as the app (tink-android).
+    "tink>=1.10,<2",
+    # RSA-OAEP: the package key is wrapped for each registered phone.
+    "cryptography>=42",
+]
 
 [tool.setuptools]
-packages = ["racktrail_package"]
+packages = [
+    "racktrail_package",
+    "netbox_racktrail",
+    "netbox_racktrail.migrations",
+    "netbox_racktrail.management",
+    "netbox_racktrail.management.commands",
+]
+
+[tool.setuptools.package-data]
+netbox_racktrail = ["templates/netbox_racktrail/*.html", "templates/netbox_racktrail/inc/*.html"]

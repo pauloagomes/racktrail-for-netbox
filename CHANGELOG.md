@@ -5,6 +5,7 @@
 ### Added
 
 - Site packages, part 1 (#16): the encrypted package format (Tink streaming AES-256-GCM, gzip NDJSON of NetBox API objects, the package key wrapped with RSA-OAEP for each registered phone it is for), phone ids, fingerprints and registration codes, the app's reader and `importSitePackage`, which checks that the package is for this phone, the encryption, NetBox instance, expiry and data before saving through the download's staging and atomic swap. The Python writer for the NetBox plugin and cross-language test vectors; a CI job runs the Python tests. The export plugin and the import screen follow.
+- Site packages, part 2 (#16): the NetBox plugin `netbox_racktrail` (NetBox 4.5 to 4.7, optional netbox-map). **RackTrail phones** registers a phone from the code it shows once the administrator types the fingerprint on its screen (also `racktrail_phone add|list|revoke`); revoking a phone stops new packages for it and deletes their waiting files. **Export for RackTrail** on the site page and a `racktrail_export --phone` management command read the site through NetBox's own REST API views as the exporting user, in one transaction, and encrypt the package for the chosen phones; no key is shown or stored. Exporting needs add on *site package export*; every export is listed with its user, site, expiry and phones, and files are deleted when they expire. CI runs the plugin's tests on NetBox 4.5, 4.6 and 4.7, and a package the plugin exported imports in the app's tests.
 
 ### Changed
 

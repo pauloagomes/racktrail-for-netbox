@@ -319,6 +319,7 @@ class PackageWriter:
             self._header.update(extra)
         self._counts = {name: 0 for name in RECORD_TYPES}
         self._position = 0
+        self._body_bytes = 0
         self._encrypting = None
         self._gzip = None
 
@@ -327,16 +328,31 @@ class PackageWriter:
         self._encrypting = _primitive(self._key).new_encrypting_stream(_KeepOpen(self._destination), self._preamble)
         # mtime=0 and no file name: the gzip header carries nothing about the export.
         self._gzip = gzip.GzipFile(fileobj=self._encrypting, mode="wb", mtime=0, filename="")
-        self._gzip.write(_line(self._header))
+        self._write(_line(self._header))
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:
         if exc_type is None:
-            self._gzip.write(_line({"type": "end", "counts": {k: v for k, v in self._counts.items()}}))
+            self._write(_line({"type": "end", "counts": {k: v for k, v in self._counts.items()}}))
             self._gzip.close()
             self._encrypting.close()
         # On an error the encrypting stream is left unclosed: its final segment is never written,
         # so the partial file fails authentication instead of reading as a shorter export.
+
+    def _write(self, line: bytes) -> None:
+        self._body_bytes += len(line)
+        self._gzip.write(line)
+
+    @property
+    def body_bytes(self) -> int:
+        """Bytes of the decompressed body written so far, header included: what the app's
+        ``maxBodyBytes`` limits."""
+        return self._body_bytes
+
+    @property
+    def counts(self) -> Dict[str, int]:
+        """Records written so far, by type (the ``end`` record's counts)."""
+        return dict(self._counts)
 
     def _advance(self, record_type: str) -> None:
         if record_type not in self._counts:
@@ -356,12 +372,12 @@ class PackageWriter:
         if record_type == "site" and self._counts["site"]:
             raise PackageError("A package holds one site")
         self._advance(record_type)
-        self._gzip.write(_line({"type": record_type, "object": obj}))
+        self._write(_line({"type": record_type, "object": obj}))
 
     def background(self, floorplan_id: int, content_type: str, data: bytes) -> None:
         """The background image of one floor plan of the package."""
         self._advance("background")
-        self._gzip.write(
+        self._write(
             _line(
                 {
                     "type": "background",

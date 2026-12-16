@@ -1,0 +1,39 @@
+{% extends 'generic/_base.html' %}
+{% load form_helpers %}
+
+{% block title %}Export {{ object }} for RackTrail{% endblock %}
+
+{% block content %}
+<div class="row">
+  <div class="col col-md-8">
+    <div class="card">
+      <h2 class="card-header">Encrypted site package</h2>
+      <div class="card-body">
+        <p>
+          The package holds this site's locations, racks, devices, ports, cables and IP addresses
+          that your NetBox user can see{% if has_maps %}, and its floor plans{% endif %}.
+          It is encrypted for the phones you choose and opens only on them, even without any
+          connection to this NetBox.
+        </p>
+        {% if has_phones %}
+          <form method="post">
+            {% csrf_token %}
+            {% render_form form %}
+            <button type="submit" class="btn btn-primary">Export</button>
+            <a href="{{ object.get_absolute_url }}" class="btn btn-outline-secondary">Cancel</a>
+          </form>
+        {% else %}
+          <p class="text-warning">
+            No phone is registered yet. A package can only be made for registered phones.
+          </p>
+          {% if can_add_phone %}
+            <a href="{% url 'plugins:netbox_racktrail:phone_add' %}" class="btn btn-primary">Register a phone</a>
+          {% else %}
+            <p>Ask a NetBox administrator to register the technicians' phones.</p>
+          {% endif %}
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

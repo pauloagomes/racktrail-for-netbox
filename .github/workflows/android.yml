@@ -45,3 +45,45 @@ jobs:
       - name: Format tests
         working-directory: netbox-plugin
         run: python -m unittest discover -s tests -t . -v
+
+  netbox-plugin:
+    # The NetBox export plugin (issue #16) against every NetBox version it supports, with netbox-map.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        netbox: ["v4.5.9", "v4.6.10", "v4.7.7"]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: netbox
+          POSTGRES_PASSWORD: netbox
+          POSTGRES_DB: netbox
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: netbox-community/netbox
+          ref: ${{ matrix.netbox }}
+          path: netbox-server
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install NetBox, netbox-map and the plugin
+        run: |
+          # psycopg's C build needs libpq headers; the binary wheel is the same driver.
+          sed 's/psycopg\[c,pool\]/psycopg[binary,pool]/' netbox-server/requirements.txt > /tmp/requirements.txt
+          python -m pip install -r /tmp/requirements.txt
+          python -m pip install "netbox-map==0.12.0" -e ./netbox-plugin
+          cp netbox-plugin/testing/configuration.py netbox-server/netbox/netbox/configuration.py
+      - name: Plugin tests
+        working-directory: netbox-server/netbox
+        run: python manage.py test netbox_racktrail --noinput -v 2
