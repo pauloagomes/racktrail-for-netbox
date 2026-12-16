@@ -3,6 +3,7 @@ package br.com.fieldcompanion.netbox
 import br.com.fieldcompanion.data.model.PhoneIds
 import br.com.fieldcompanion.data.model.PhoneKey
 import br.com.fieldcompanion.data.model.SiteImportError
+import br.com.fieldcompanion.data.model.SitePackageFile
 import com.google.crypto.tink.InsecureSecretKeyAccess
 import com.google.crypto.tink.StreamingAead
 import com.google.crypto.tink.streamingaead.AesGcmHkdfStreamingKey
@@ -35,6 +36,9 @@ import java.time.temporal.ChronoUnit
 import java.util.Base64
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -559,3 +563,43 @@ internal class SitePackageWriter(
 
 /** For callers that only need the value of a primitive (`"site": {"id": 1}` style ids). */
 internal fun JsonObject.longValue(name: String): Long? = (this[name] as? JsonPrimitive)?.takeIf { !it.isString }?.jsonPrimitive?.longOrNull
+
+/** What a package says about itself, read before packages-only mode opens for its NetBox instance. */
+sealed interface SitePackagePeek {
+    data class Ready(val instanceUrl: String, val siteName: String, val expiresAtMillis: Long) : SitePackagePeek
+    data class Refused(val reason: SiteImportError) : SitePackagePeek
+}
+
+/**
+ * Reads only the header of [file] (issue #16): enough to check that the package is for this phone,
+ * decrypts, is not expired at [nowMillis] and names a NetBox instance. Packages-only mode opens for
+ * that instance, then imports the file the usual way, with every check.
+ */
+suspend fun peekSitePackage(
+    file: SitePackageFile,
+    phoneKey: PhoneKey?,
+    nowMillis: Long,
+    limits: SitePackageLimits = SitePackageLimits(),
+): SitePackagePeek = withContext(Dispatchers.IO) {
+    try {
+        val key = phoneKey ?: throw SitePackageException(SiteImportError.PHONE_NOT_SET_UP)
+        val input = try {
+            file.open()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            throw SitePackageException(SiteImportError.READ_FAILED)
+        }
+        val header = input.use { SitePackageReader(it, key, limits).use { reader -> reader.header } }
+        val instance = runCatching { NetBoxClient.normalizeUrl(header.instanceUrl) }.getOrNull()
+            ?: throw SitePackageException(SiteImportError.INVALID_DATA)
+        if (nowMillis >= header.expiresAtMillis) throw SitePackageException(SiteImportError.EXPIRED)
+        SitePackagePeek.Ready(instance, header.siteName, header.expiresAtMillis)
+    } catch (e: SitePackageException) {
+        SitePackagePeek.Refused(e.error)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: IOException) {
+        SitePackagePeek.Refused(SiteImportError.READ_FAILED)
+    }
+}

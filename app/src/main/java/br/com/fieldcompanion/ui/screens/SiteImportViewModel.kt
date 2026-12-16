@@ -13,7 +13,6 @@ import br.com.fieldcompanion.data.FieldRepository
 import br.com.fieldcompanion.data.model.SiteImportError
 import br.com.fieldcompanion.data.model.SiteImportResult
 import br.com.fieldcompanion.data.model.SitePackageFile
-import br.com.fieldcompanion.data.scan.SiteImportQrCode
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -24,39 +23,45 @@ import kotlinx.coroutines.withContext
 /** The package file the technician picked through the Storage Access Framework. */
 internal data class PickedPackage(val uri: Uri, val name: String?, val sizeBytes: Long?, val deletable: Boolean)
 
-/** Where the import stands. The import code itself never leaves [SiteImportViewModel]. */
+/** Where the import stands. */
 internal sealed interface SiteImportState {
-    /** Picking the file and reading the code; [codeError] when the last scan was not an import code. */
-    data class Choosing(
-        val file: PickedPackage? = null,
-        val hasCode: Boolean = false,
-        val codeError: SiteImportQrCode.Error? = null,
-    ) : SiteImportState
+    /** Picking the package file. */
+    data class Choosing(val file: PickedPackage? = null) : SiteImportState
 
     data class Importing(val file: PickedPackage) : SiteImportState
 
     data class Finished(val file: PickedPackage, val result: SiteImportResult, val fileDeleted: Boolean? = null) : SiteImportState
 }
 
+/** Imports one package file: the session's repository, or the packages-only start (no account yet). */
+internal typealias SiteImporter = suspend (file: SitePackageFile, replaceNewerCopy: Boolean) -> SiteImportResult
+
 /**
- * Imports a site package (issue #16). Activity-scoped so the import survives a rotation; the
- * import code (the package key) is kept in memory here only: never in saved instance state, a
- * log or the screen. Everything is dropped when the dialog closes or the session changes.
+ * Imports a site package (issue #16). Activity-scoped so the import survives a rotation. The
+ * package opens only with this phone's key, in the Keystore: nothing secret passes through here.
+ * Everything is dropped when the dialog closes or the session changes.
  */
 internal class SiteImportViewModel : ViewModel() {
     var state by mutableStateOf<SiteImportState>(SiteImportState.Choosing())
         private set
 
-    private var code: SiteImportQrCode.Valid? = null
-    private var repository: FieldRepository? = null
+    private var owner: Any? = null
+    private var importer: SiteImporter? = null
     private var job: Job? = null
 
     /** Binds to the current session's repository; a new session starts from scratch. */
-    fun bind(repository: FieldRepository) {
-        if (this.repository !== repository) {
+    fun bind(repository: FieldRepository) = bind(repository) { file, replace -> repository.importSitePackage(file, replace) }
+
+    /**
+     * Binds to [importer], owned by [owner] (a session's repository, or the session holder before
+     * any session): another owner starts from scratch, the same one keeps the import in progress.
+     */
+    fun bind(owner: Any, importer: SiteImporter) {
+        if (this.owner !== owner) {
             reset()
-            this.repository = repository
+            this.owner = owner
         }
+        this.importer = importer
     }
 
     /** Reads the picked document's name, size and flags off the main thread. */
@@ -68,39 +73,23 @@ internal class SiteImportViewModel : ViewModel() {
         }
     }
 
-    fun scanned(raw: String) {
-        val current = state as? SiteImportState.Choosing ?: return
-        when (val parsed = SiteImportQrCode.parse(raw)) {
-            is SiteImportQrCode.Valid -> {
-                code = parsed
-                state = current.copy(hasCode = true, codeError = null)
-            }
-            is SiteImportQrCode.Invalid -> {
-                code = null
-                state = current.copy(hasCode = false, codeError = parsed.reason)
-            }
-        }
-    }
-
     /** Starts the import; [replaceNewerCopy] after the technician confirmed replacing a newer copy. */
     fun import(resolver: ContentResolver, replaceNewerCopy: Boolean = false) {
-        val repository = repository ?: return
+        val importer = importer ?: return
         val file = when (val current = state) {
             is SiteImportState.Choosing -> current.file
             is SiteImportState.Finished -> current.file.takeIf { replaceNewerCopy && current.result is SiteImportResult.OlderThanCopy }
             is SiteImportState.Importing -> null
         } ?: return
-        val key = code ?: return
         state = SiteImportState.Importing(file)
         job = viewModelScope.launch {
             val result = try {
-                repository.importSitePackage(packageFile(resolver, file.uri), key, replaceNewerCopy)
+                importer(packageFile(resolver, file.uri), replaceNewerCopy)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 SiteImportResult.Refused(SiteImportError.READ_FAILED)
             }
-            if (result is SiteImportResult.Imported) code = null // the key is not needed any more
             state = SiteImportState.Finished(file, result)
         }
     }
@@ -110,13 +99,13 @@ internal class SiteImportViewModel : ViewModel() {
         job?.cancel()
         job = null
         val current = state as? SiteImportState.Importing ?: return
-        state = SiteImportState.Choosing(current.file, hasCode = code != null)
+        state = SiteImportState.Choosing(current.file)
     }
 
-    /** Back to the file and code after a refusal, to pick another file or scan again. */
+    /** Back to the file after a refusal, to pick another one or try again. */
     fun tryAgain() {
         val current = state as? SiteImportState.Finished ?: return
-        state = SiteImportState.Choosing(current.file, hasCode = code != null)
+        state = SiteImportState.Choosing(current.file)
     }
 
     /** Deletes the package file through its provider, after a successful import. */
@@ -134,7 +123,6 @@ internal class SiteImportViewModel : ViewModel() {
     fun reset() {
         job?.cancel()
         job = null
-        code = null
         state = SiteImportState.Choosing()
     }
 

@@ -15,7 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -29,42 +29,35 @@ import androidx.compose.ui.unit.dp
 import br.com.fieldcompanion.R
 import br.com.fieldcompanion.data.model.SiteImportError
 import br.com.fieldcompanion.data.model.SiteImportResult
-import br.com.fieldcompanion.data.scan.SiteImportQrCode
+import br.com.fieldcompanion.ui.components.PresentActivityOverlay
 import br.com.fieldcompanion.ui.formatDateTime
-import br.com.fieldcompanion.ui.scan.LabelScanner
-import br.com.fieldcompanion.ui.scan.rememberCameraRequest
 import br.com.fieldcompanion.ui.theme.Field
 
 /**
- * Imports a site package exported by the RackTrail NetBox plugin (issue #16): the technician picks
- * the file and scans its import code, in either order, then imports. The phone needs no network.
+ * Imports a site package exported by the RackTrail NetBox plugin for this phone (issue #16): the
+ * technician picks the file and imports it. The phone needs no network; the package opens only
+ * with this phone's key; when the phone has none yet, the refusal opens the registration screen.
  */
 @Composable
-internal fun SiteImportDialog(model: SiteImportViewModel, onClose: () -> Unit) {
+internal fun SiteImportDialog(
+    model: SiteImportViewModel,
+    onClose: () -> Unit,
+    intro: String = stringResource(R.string.site_import_intro),
+) {
     val context = LocalContext.current
     val resolver = context.contentResolver
-    var scanning by remember { mutableStateOf(false) }
-    var cameraDenied by remember { mutableStateOf(false) }
+    var registering by rememberSaveable { mutableStateOf(false) }
+    if (registering) {
+        PresentActivityOverlay { PhoneRegistrationScreen(onClose = { registering = false }) }
+        return
+    }
     // Any document: a package has no MIME type of its own, and providers label it differently.
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) model.picked(resolver, uri)
     }
-    val scan = rememberCameraRequest(onGranted = { cameraDenied = false; scanning = true }, onDenied = { cameraDenied = true })
     val close = {
         model.reset()
         onClose()
-    }
-
-    if (scanning) {
-        LabelScanner(
-            onCode = { raw ->
-                scanning = false
-                model.scanned(raw)
-            },
-            onClose = { scanning = false },
-            hint = stringResource(R.string.site_import_scan_hint),
-        )
-        return
     }
 
     when (val state = model.state) {
@@ -73,7 +66,7 @@ internal fun SiteImportDialog(model: SiteImportViewModel, onClose: () -> Unit) {
             title = { Text(stringResource(R.string.site_import_title)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = spacedBy(12.dp)) {
-                    Text(stringResource(R.string.site_import_intro))
+                    Text(intro)
                     Column(verticalArrangement = spacedBy(6.dp)) {
                         ImportNote(state.file?.let { fileLabel(context, it) } ?: stringResource(R.string.site_import_no_file))
                         OfflineSiteAction(
@@ -81,30 +74,12 @@ internal fun SiteImportDialog(model: SiteImportViewModel, onClose: () -> Unit) {
                             onClick = { picker.launch(arrayOf("*/*")) },
                         )
                     }
-                    Column(verticalArrangement = spacedBy(6.dp)) {
-                        val codeNote = when {
-                            state.hasCode -> stringResource(R.string.site_import_code_read)
-                            state.codeError != null -> stringResource(state.codeError.message())
-                            else -> stringResource(R.string.site_import_no_code)
-                        }
-                        Text(
-                            codeNote,
-                            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                            style = Field.type.small,
-                            color = if (state.codeError != null && !state.hasCode) Field.colors.hot else Field.colors.muted,
-                        )
-                        OfflineSiteAction(
-                            if (state.hasCode) R.string.site_import_scan_again else R.string.site_import_scan,
-                            onClick = scan,
-                        )
-                        if (cameraDenied) ImportNote(stringResource(R.string.site_import_camera_denied))
-                    }
                 }
             },
             dismissButton = { OfflineSiteAction(R.string.cancel, close) },
             confirmButton = {
                 // FieldButton has no disabled look, so Import only turns primary once it can run.
-                val ready = state.file != null && state.hasCode
+                val ready = state.file != null
                 OfflineSiteAction(
                     R.string.site_import_import, onClick = { model.import(resolver) },
                     enabled = ready, primary = ready,
@@ -129,12 +104,18 @@ internal fun SiteImportDialog(model: SiteImportViewModel, onClose: () -> Unit) {
             confirmButton = { OfflineSiteAction(R.string.cancel, model::cancelImport) },
         )
 
-        is SiteImportState.Finished -> ImportResult(state, context, close, model)
+        is SiteImportState.Finished -> ImportResult(state, context, close, model, onRegisterPhone = { registering = true })
     }
 }
 
 @Composable
-private fun ImportResult(state: SiteImportState.Finished, context: Context, close: () -> Unit, model: SiteImportViewModel) {
+private fun ImportResult(
+    state: SiteImportState.Finished,
+    context: Context,
+    close: () -> Unit,
+    model: SiteImportViewModel,
+    onRegisterPhone: () -> Unit,
+) {
     val resolver = context.contentResolver
     when (val result = state.result) {
         is SiteImportResult.Imported -> AlertDialog(
@@ -173,7 +154,19 @@ private fun ImportResult(state: SiteImportState.Finished, context: Context, clos
             close, model,
         )
 
-        is SiteImportResult.Refused -> ImportProblem(stringResource(result.reason.message()), close, model)
+        is SiteImportResult.Refused -> if (result.reason == SiteImportError.PHONE_NOT_SET_UP) {
+            AlertDialog(
+                onDismissRequest = close,
+                title = { Text(stringResource(R.string.site_import_failed_title)) },
+                text = { Text(stringResource(result.reason.message()), Modifier.semantics { liveRegion = LiveRegionMode.Polite }) },
+                dismissButton = { OfflineSiteAction(R.string.site_import_close, close) },
+                confirmButton = {
+                    OfflineSiteAction(R.string.phone_register_title, { model.tryAgain(); onRegisterPhone() }, primary = true)
+                },
+            )
+        } else {
+            ImportProblem(stringResource(result.reason.message()), close, model)
+        }
     }
 }
 
@@ -202,17 +195,12 @@ private fun fileLabel(context: Context, file: PickedPackage): String {
 }
 
 @StringRes
-private fun SiteImportQrCode.Error.message(): Int = when (this) {
-    SiteImportQrCode.Error.UNSUPPORTED_VERSION -> R.string.site_import_code_newer
-    SiteImportQrCode.Error.EMPTY, SiteImportQrCode.Error.TOO_LARGE, SiteImportQrCode.Error.INVALID_FORMAT -> R.string.site_import_code_invalid
-}
-
-@StringRes
 internal fun SiteImportError.message(): Int = when (this) {
     SiteImportError.NOT_SUPPORTED -> R.string.site_import_error_not_supported
     SiteImportError.NOT_A_PACKAGE -> R.string.site_import_error_not_a_package
     SiteImportError.UNSUPPORTED_VERSION -> R.string.site_import_error_version
-    SiteImportError.WRONG_FILE -> R.string.site_import_error_wrong_file
+    SiteImportError.PHONE_NOT_SET_UP -> R.string.site_import_error_phone_not_set_up
+    SiteImportError.NOT_FOR_THIS_PHONE -> R.string.site_import_error_not_for_this_phone
     SiteImportError.UNREADABLE -> R.string.site_import_error_unreadable
     SiteImportError.EXPIRED -> R.string.site_import_error_expired
     SiteImportError.OTHER_INSTANCE -> R.string.site_import_error_other_instance

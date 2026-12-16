@@ -274,6 +274,12 @@ interface FieldRepository {
     /* ---------- site packages (issue #16) ---------- */
 
     /**
+     * Packages-only mode (issue #16, RFC §8.2): no NetBox account, no network, read-only; the only
+     * sites are those imported from packages of one NetBox instance.
+     */
+    val packagesOnly: Boolean get() = false
+
+    /**
      * Imports a site package exported from NetBox for this phone as the site's offline copy, without
      * reaching NetBox. The package must come from this repository's NetBox instance (the signed-in
      * one, or the one a packages-only session was opened for); the copy then belongs to that
@@ -307,5 +313,19 @@ private val noPhotoTechnician: StateFlow<String?> = MutableStateFlow(null)
 private val noProgress: StateFlow<Map<Long, DownloadProgress>> = MutableStateFlow(emptyMap())
 
 /** Progress of one site's running download, or null when none is running. */
+/**
+ * Packages-only mode (issue #16): deletes every imported copy whose package expired by [nowMillis].
+ * Downloaded copies (no import origin) are never touched. Returns how many copies were deleted.
+ */
+suspend fun FieldRepository.removeExpiredPackages(nowMillis: Long): Int {
+    val expired = downloadedSites().filter { site -> site.importOrigin?.let { nowMillis >= it.expiresAtMillis } == true }
+    for (site in expired) removeDownload(site.siteId)
+    return expired.size
+}
+
+/** When the next imported copy expires, or null when none is imported. */
+suspend fun FieldRepository.nextPackageExpiry(): Long? =
+    downloadedSites().mapNotNull { it.importOrigin?.expiresAtMillis }.minOrNull()
+
 fun FieldRepository.downloadProgress(siteId: Long): Flow<DownloadProgress?> =
     downloadProgress.map { it[siteId] }.distinctUntilChanged()

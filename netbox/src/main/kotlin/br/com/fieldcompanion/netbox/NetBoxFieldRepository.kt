@@ -147,7 +147,11 @@ class NetBoxFieldRepository(
     private val phoneKey: () -> PhoneKey? = { null },
     /** Where a site package file is read and decrypted. */
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** Package expiry; the app passes a [br.com.fieldcompanion.data.local.LatestTimeClock]. */
+    private val expiryClock: () -> Long = clock,
 ) : FieldRepository, SiteDownloadRunner {
+
+    override val packagesOnly: Boolean get() = client.packagesOnly
 
     init {
         require(pageSize in 1..MAX_PAGE_SIZE) { "pageSize must be 1..$MAX_PAGE_SIZE" }
@@ -1203,7 +1207,7 @@ class NetBoxFieldRepository(
         val siteId = header.siteId
         val instance = runCatching { NetBoxClient.normalizeUrl(header.instanceUrl) }.getOrNull()
         if (instance != client.serverUrl) throw SitePackageException(SiteImportError.OTHER_INSTANCE)
-        if (clock() >= header.expiresAtMillis) throw SitePackageException(SiteImportError.EXPIRED)
+        if (expiryClock() >= header.expiresAtMillis) throw SitePackageException(SiteImportError.EXPIRED)
 
         return downloadLock.withLock {
             val copy = _downloads.value[siteId]
@@ -1340,7 +1344,7 @@ class NetBoxFieldRepository(
         return validated(
             SiteSnapshot(
                 site(site), reader.header.exportedAtMillis, devices, emptyMap(), racks, plans, tiles, files, locations,
-                importOrigin = SiteImportOrigin(clock(), reader.header.exportedBy),
+                importOrigin = SiteImportOrigin(clock(), reader.header.exportedBy, reader.header.expiresAtMillis),
             ),
         )
     }

@@ -130,6 +130,8 @@ internal fun OfflineSitesScreen(repository: FieldRepository) {
     val siteImport: SiteImportViewModel = viewModel()
     SideEffect { siteImport.bind(repository) }
     var importOpen by rememberSaveable { mutableStateOf(false) }
+    // Packages-only mode (RFC §8.2): no catalog, no download; a new package is the only update.
+    val packagesOnly = repository.packagesOnly
 
     val search = query.trim()
     val saved by rememberLoad(repository, downloads, reload) { repository.downloadedSites() }
@@ -200,9 +202,11 @@ internal fun OfflineSitesScreen(repository: FieldRepository) {
         }
         item {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (downloads.isNotEmpty() || savedRows.isNotEmpty()) {
+                if (!packagesOnly && (downloads.isNotEmpty() || savedRows.isNotEmpty())) {
                     OfflineSiteAction(R.string.offline_sites_update_all, onClick = { action = SiteAction.UpdateAll },
                         enabled = online && active.isEmpty() && !deleting)
+                }
+                if (downloads.isNotEmpty() || savedRows.isNotEmpty()) {
                     OfflineSiteAction(R.string.offline_sites_delete_all, onClick = { action = SiteAction.DeleteAll },
                         enabled = queueKnown && active.isEmpty() && !deleting)
                 }
@@ -211,7 +215,8 @@ internal fun OfflineSitesScreen(repository: FieldRepository) {
             }
         }
         // The catalog needs NetBox: the same retry as the banner, one check per tap.
-        if (!online) item { OfflineNote(stringResource(R.string.offline_sites_catalog_offline), Icons.Filled.CloudOff, repository.connectionRetry) }
+        if (packagesOnly) item { SiteNote(stringResource(R.string.packages_only_update_note)) }
+        else if (!online) item { OfflineNote(stringResource(R.string.offline_sites_catalog_offline), Icons.Filled.CloudOff, repository.connectionRetry) }
         if ((online && (first is Load.Failed || regions is Load.Failed)) || saved is Load.Failed) {
             val failure = sequenceOf(first, regions, saved).filterIsInstance<Load.Failed>().first()
             item {
@@ -233,6 +238,7 @@ internal fun OfflineSitesScreen(repository: FieldRepository) {
             OfflineSiteCard(
                 row = row,
                 online = online,
+                packagesOnly = packagesOnly,
                 progress = progress[row.id],
                 active = row.id in active,
                 job = scheduled?.get(row.id),
@@ -356,6 +362,7 @@ private fun RegionFilter(regions: List<SiteRegion>, selected: Long?, onPick: (Lo
 private fun OfflineSiteCard(
     row: SiteRow,
     online: Boolean,
+    packagesOnly: Boolean = false,
     progress: DownloadProgress?,
     active: Boolean,
     job: DownloadJobState?,
@@ -381,6 +388,8 @@ private fun OfflineSiteCard(
                 // An imported copy is not a sync: say when it came in, and from whose export.
                 SiteNote(stringResource(R.string.offline_sites_imported_at, formatSync(origin.importedAtMillis)))
                 SiteNote(stringResource(R.string.offline_sites_exported_by, formatSync(row.syncedAt), origin.exportedBy))
+                // Only packages-only mode deletes a copy when its package expires.
+                if (packagesOnly) SiteNote(stringResource(R.string.offline_sites_expires, formatSync(origin.expiresAtMillis)))
             }
             row.saved?.let { copy ->
                 val size = copy.sizeBytes?.let { Formatter.formatShortFileSize(context, it) }
@@ -409,7 +418,7 @@ private fun OfflineSiteCard(
             }
         } else {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OfflineSiteAction(
+                if (!packagesOnly) OfflineSiteAction(
                     if (row.downloaded) R.string.offline_sites_update else R.string.download,
                     onEstimate,
                     description = stringResource(

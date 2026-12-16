@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Button
@@ -35,6 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -76,6 +78,8 @@ class ScreenshotTest {
         selectedLanguage: AppLanguageChoice = AppLanguageChoice.SYSTEM_DEFAULT,
         qrScannerContent: (@Composable ((String) -> Unit, () -> Unit) -> Unit)? = null,
         cameraRequest: (@Composable (onGranted: () -> Unit, onDenied: () -> Unit) -> () -> Unit)? = null,
+        onRegisterPhone: (() -> Unit)? = null,
+        onImportPackage: (() -> Unit)? = null,
     ) = SignInScreen(
         credentials = credentials,
         signedIn = signedIn,
@@ -95,6 +99,8 @@ class ScreenshotTest {
         cameraRequest = cameraRequest ?: { onGranted, onDenied ->
             br.com.fieldcompanion.ui.scan.rememberCameraRequest(onGranted, onDenied)
         },
+        onRegisterPhone = onRegisterPhone,
+        onImportPackage = onImportPackage,
     )
 
     @Test fun signIn() = ScreenVariant.entries.forEach { variant ->
@@ -104,6 +110,23 @@ class ScreenshotTest {
             compose.waitUntil(5_000) { compose.onAllNodes(hasText(scan)).fetchSemanticsNodes().isNotEmpty() }
             assertTrue(compose.onAllNodes(hasText(res.getString(R.string.sign_in_qr_help_link))).fetchSemanticsNodes().isNotEmpty())
             captureScreen("sign-in", variant)
+        }
+    }
+
+    /** Site packages (issue #16): without network to NetBox, register the phone and import packages. */
+    @Test fun signInOffersPackagesWithoutNetwork() = ScreenVariant.entries.forEach { variant ->
+        val attempts = attempts(refusalStartsWait = false)
+        var registered = 0
+        var imported = 0
+        showScreen(variant, { SignIn(attempts, onRegisterPhone = { registered++ }, onImportPackage = { imported++ }) }) {
+            val title = res.getString(R.string.sign_in_no_network_title)
+            compose.waitUntil(5_000) { compose.onAllNodes(hasText(title)).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(res.getString(R.string.phone_register_title)).performScrollTo()
+            captureScreen("sign-in-no-network", variant)
+            compose.onNodeWithText(res.getString(R.string.phone_register_title)).performClick()
+            compose.onNodeWithText(res.getString(R.string.offline_sites_import)).performClick()
+            assertEquals(1, registered)
+            assertEquals(1, imported)
         }
     }
 

@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 4,
-    "identityHash": "d03cfd9392d983710a2d378f3c04f48a",
+    "identityHash": "d7824ea29bbc0746df86593dfd045b78",
     "entities": [
       {
         "tableName": "work_items",
@@ -74,7 +74,7 @@
       },
       {
         "tableName": "sites",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `area` TEXT NOT NULL, `synced_at` INTEGER NOT NULL, `full_copy` INTEGER NOT NULL DEFAULT 0, `imported_at` INTEGER, `exported_by` TEXT, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, `area` TEXT NOT NULL, `synced_at` INTEGER NOT NULL, `full_copy` INTEGER NOT NULL DEFAULT 0, `imported_at` INTEGER, `exported_by` TEXT, `package_expires_at` INTEGER, PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "id",
@@ -117,6 +117,12 @@
             "fieldPath": "exportedBy",
             "columnName": "exported_by",
             "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "packageExpiresAtMillis",
+            "columnName": "package_expires_at",
+            "affinity": "INTEGER",
             "notNull": false
           }
         ],
@@ -1026,7 +1032,7 @@
     "views": [],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'd03cfd9392d983710a2d378f3c04f48a')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'd7824ea29bbc0746df86593dfd045b78')"
     ]
   }
 }

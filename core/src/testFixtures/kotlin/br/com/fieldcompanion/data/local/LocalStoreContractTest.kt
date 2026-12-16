@@ -339,7 +339,7 @@ abstract class LocalStoreContractTest {
     }
 
     @Test fun anImportedCopyKeepsItsOriginUntilTheNextCopy() = runTest {
-        val origin = SiteImportOrigin(importedAtMillis = 5_000, exportedBy = "field.tech")
+        val origin = SiteImportOrigin(importedAtMillis = 5_000, exportedBy = "field.tech", expiresAtMillis = 9_000)
         val imported = Samples.siteA(syncedAt = 1_000).copy(importOrigin = origin)
         stageFullCopy(1_000).commit(imported)
         assertEquals(origin, store.site(Samples.SITE_A)!!.importOrigin)

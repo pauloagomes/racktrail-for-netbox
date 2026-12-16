@@ -1,5 +1,8 @@
 package br.com.fieldcompanion.netbox
 
+import br.com.fieldcompanion.data.FieldError
+import br.com.fieldcompanion.data.nextPackageExpiry
+import br.com.fieldcompanion.data.removeExpiredPackages
 import br.com.fieldcompanion.data.local.AesGcmPlanImageCipher
 import br.com.fieldcompanion.data.local.DirectoryPlanImages
 import br.com.fieldcompanion.data.local.InMemoryLocalStore
@@ -193,7 +196,7 @@ class SitePackageImportTest {
         assertEquals(sent, netbox.requests.size)
 
         // The same copy, except that the imported one says where it came from.
-        val origin = SiteImportOrigin(EXPORTED_AT, "field.tech")
+        val origin = SiteImportOrigin(EXPORTED_AT, "field.tech", EXPIRES_AT)
         assertEquals(origin, imported.site(1)!!.importOrigin)
         assertEquals(downloaded.site(1), imported.site(1)!!.copy(importOrigin = null))
         for (device in listOf(100L, 101L, 102L)) {
@@ -270,7 +273,7 @@ class SitePackageImportTest {
         now = EXPORTED_AT + 7_200_000
         assertTrue(r.import(bytes, replace = true) is SiteImportResult.Imported)
         assertEquals(EXPORTED_AT, store.site(1)!!.syncedAtMillis)
-        assertEquals(SiteImportOrigin(EXPORTED_AT + 7_200_000, "field.tech"), store.downloadedSites().single().importOrigin)
+        assertEquals(SiteImportOrigin(EXPORTED_AT + 7_200_000, "field.tech", EXPIRES_AT), store.downloadedSites().single().importOrigin)
 
         // A download replaces the imported copy and its label.
         online.value = true
@@ -452,9 +455,78 @@ class SitePackageImportTest {
         assertEquals(EXPORTED_AT - 3_600_000, inner.site(1)!!.syncedAtMillis)
     }
 
+    /* ---------- packages-only mode (no NetBox account, no network) ---------- */
+
+    private suspend fun packagesOnlyRepo(store: LocalStore, instance: String = https.baseUrl, expiry: () -> Long = { now }) =
+        NetBoxFieldRepository(
+            NetBoxClient.packagesOnly(instance), store, scope, connection = MutableStateFlow(false), clock = { now },
+            phoneKey = { phoneKey }, expiryClock = expiry,
+        ).also { it.awaitReady() }
+
+    @Test fun packagesOnlyModeImportsWithoutAnyRequest() = runBlocking {
+        val bytes = export()
+        val sent = netbox.requests.size
+        val store = InMemoryLocalStore()
+        val r = packagesOnlyRepo(store)
+        assertTrue(r.packagesOnly)
+        assertEquals(SiteImportResult.Imported(1, "Fictitious HQ", EXPORTED_AT, "field.tech"), r.import(bytes))
+        assertEquals("HQ Test", r.downloadedSites().single().site.name)
+        // Nothing reaches NetBox: a catalog read fails as offline before any request is built.
+        assertEquals(FieldError.Offline, runCatching { r.sitesCatalog("", null, 10, 0) }.exceptionOrNull())
+        assertEquals(sent, netbox.requests.size)
+        assertEquals(false, https.client(TOKEN).packagesOnly)
+    }
+
+    @Test fun packagesOnlyModeRefusesAnotherInstance() = runBlocking {
+        val bytes = export()
+        val r = packagesOnlyRepo(InMemoryLocalStore(), instance = "https://other-netbox.example.test/")
+        assertEquals(SiteImportResult.Refused(SiteImportError.OTHER_INSTANCE), r.import(bytes))
+    }
+
+    @Test fun expiryGoesByTheExpiryClock() = runBlocking {
+        val bytes = export()
+        // The wall clock was set back, but the phone has already seen a time past the expiry.
+        val r = packagesOnlyRepo(InMemoryLocalStore(), expiry = { EXPIRES_AT })
+        assertEquals(SiteImportResult.Refused(SiteImportError.EXPIRED), r.import(bytes))
+    }
+
+    @Test fun expiredCopiesAreRemovedAndDownloadsKept() = runBlocking {
+        val store = InMemoryLocalStore()
+        val r = packagesOnlyRepo(store)
+        assertTrue(r.import(export()) is SiteImportResult.Imported)
+        assertEquals(EXPIRES_AT, r.nextPackageExpiry())
+        assertEquals(0, r.removeExpiredPackages(EXPIRES_AT - 1))
+        assertEquals(1, r.downloadedSites().size)
+        assertEquals(1, r.removeExpiredPackages(EXPIRES_AT))
+        assertEquals(emptyList<Any>(), r.downloadedSites())
+        assertEquals(null, store.site(1))
+        assertEquals(null, r.nextPackageExpiry())
+
+        // A downloaded copy has no expiry and stays.
+        val signedIn = repo(store)
+        signedIn.download(1)
+        assertEquals(0, signedIn.removeExpiredPackages(Long.MAX_VALUE))
+        assertEquals(1, signedIn.downloadedSites().size)
+    }
+
+    @Test fun peekReadsTheInstanceBeforeTheModeOpens() = runBlocking {
+        val bytes = export()
+        assertEquals(
+            SitePackagePeek.Ready(NetBoxClient.normalizeUrl(https.baseUrl), "Fictitious HQ", EXPIRES_AT),
+            peekSitePackage(fileOf(bytes), phone, now),
+        )
+        assertEquals(SitePackagePeek.Refused(SiteImportError.EXPIRED), peekSitePackage(fileOf(bytes), phone, EXPIRES_AT))
+        assertEquals(SitePackagePeek.Refused(SiteImportError.NOT_FOR_THIS_PHONE), peekSitePackage(fileOf(bytes), TestPhoneKey.second, now))
+        assertEquals(SitePackagePeek.Refused(SiteImportError.PHONE_NOT_SET_UP), peekSitePackage(fileOf(bytes), null, now))
+        assertEquals(SitePackagePeek.Refused(SiteImportError.NOT_A_PACKAGE), peekSitePackage(fileOf(ByteArray(64)), phone, now))
+        val unreadable = SitePackageFile { throw IOException("gone") }
+        assertEquals(SitePackagePeek.Refused(SiteImportError.READ_FAILED), peekSitePackage(unreadable, phone, now))
+    }
+
     companion object {
         const val TOKEN = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567" // fictitious v1 token
         /** 2026-12-16T12:00:00Z: packages carry whole seconds. */
         const val EXPORTED_AT = 1_797_422_400_000L
+        const val EXPIRES_AT = EXPORTED_AT + 7L * 24 * 3600 * 1000
     }
 }

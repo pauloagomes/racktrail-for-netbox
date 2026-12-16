@@ -90,13 +90,14 @@ class FieldDatabaseMigrationTest {
         try {
             val db = room.openHelper.writableDatabase // runs the migration and Room's schema check
             assertEquals(4, db.version)
-            db.query("SELECT name, synced_at, full_copy, imported_at, exported_by FROM sites").use { c ->
+            db.query("SELECT name, synced_at, full_copy, imported_at, exported_by, package_expires_at FROM sites").use { c ->
                 assertTrue(c.moveToFirst())
                 assertEquals("HQ", c.getString(0))
                 assertEquals(1000L, c.getLong(1))
                 assertEquals(1, c.getInt(2))
                 assertTrue(c.isNull(3))
                 assertTrue(c.isNull(4))
+                assertTrue(c.isNull(5))
             }
             fun count(sql: String) = db.query(sql).use { c -> c.moveToFirst(); c.getInt(0) }
             assertEquals(1, count("SELECT COUNT(*) FROM ports"))

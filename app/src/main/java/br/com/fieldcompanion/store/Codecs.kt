@@ -48,6 +48,7 @@ internal object Codecs {
             site = SiteEntity(
                 siteId, s.site.name, s.site.area, s.syncedAtMillis,
                 importedAtMillis = s.importOrigin?.importedAtMillis, exportedBy = s.importOrigin?.exportedBy,
+                packageExpiresAtMillis = s.importOrigin?.expiresAtMillis,
             ),
             devices = s.devices.map { d ->
                 DeviceEntity(
@@ -94,10 +95,10 @@ internal object Codecs {
         importOrigin = r.site.importOrigin(),
     ).normalized()
 
-    /** Both columns are written together; a row with only one of them is not an imported copy. */
+    /** The three columns are written together; a row missing one of them is not an imported copy. */
     fun SiteEntity.importOrigin(): SiteImportOrigin? {
         val at = importedAtMillis ?: return null
-        return SiteImportOrigin(at, exportedBy ?: return null)
+        return SiteImportOrigin(at, exportedBy ?: return null, packageExpiresAtMillis ?: return null)
     }
 
     fun device(e: DeviceEntity) = Device(

@@ -9,11 +9,9 @@ import br.com.fieldcompanion.data.fake.FakeFieldRepository
 import br.com.fieldcompanion.data.model.SiteImportError
 import br.com.fieldcompanion.data.model.SiteImportResult
 import br.com.fieldcompanion.data.model.SitePackageFile
-import br.com.fieldcompanion.data.scan.SiteImportQrCode
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -22,9 +20,9 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /**
- * The import dialog's model (issue #16): it needs a file and a valid import code, hands both to the
- * repository, asks again only to replace a newer copy, and forgets the code when the session
- * changes. Fictitious values only.
+ * The import dialog's model (issue #16): it needs a file, hands it to the session's importer (the
+ * repository, or the packages-only start), asks again only to replace a newer copy, and starts from
+ * scratch when the session changes. Fictitious values only.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -32,19 +30,14 @@ class SiteImportViewModelTest {
     private val resolver get() = ApplicationProvider.getApplicationContext<Application>().contentResolver
     private val model = SiteImportViewModel()
     private val file = Uri.parse("content://br.com.fieldcompanion.test/hq.rtsite")
-    private val code = SiteImportQrCode.encode(ByteArray(32) { it.toByte() }, "0".repeat(64))
 
     @After fun clear() = model.reset()
 
     private class Repository(var answer: SiteImportResult) : FieldRepository by FakeFieldRepository(seedSampleData = false) {
-        val calls = mutableListOf<Pair<String, Boolean>>()
+        val calls = mutableListOf<Boolean>()
 
-        override suspend fun importSitePackage(
-            file: SitePackageFile,
-            code: SiteImportQrCode.Valid,
-            replaceNewerCopy: Boolean,
-        ): SiteImportResult {
-            calls += code.fingerprint to replaceNewerCopy
+        override suspend fun importSitePackage(file: SitePackageFile, replaceNewerCopy: Boolean): SiteImportResult {
+            calls += replaceNewerCopy
             return answer
         }
     }
@@ -65,25 +58,11 @@ class SiteImportViewModelTest {
         model.bind(repository)
         model.picked(resolver, file)
         waitFor { choosing().file != null }
-        model.scanned(code)
     }
 
-    @Test fun anInvalidCodeIsReportedAndNotKept() {
-        model.bind(Repository(SiteImportResult.Refused(SiteImportError.EXPIRED)))
-        model.scanned("nfc-login:v1?url=x")
-        assertEquals(SiteImportQrCode.Error.INVALID_FORMAT, choosing().codeError)
-        assertFalse(choosing().hasCode)
-        model.scanned("racktrail-import:v2?k=x")
-        assertEquals(SiteImportQrCode.Error.UNSUPPORTED_VERSION, choosing().codeError)
-        model.scanned(code)
-        assertTrue(choosing().hasCode)
-        assertNull(choosing().codeError)
-    }
-
-    @Test fun theImportNeedsAFileAndACode() {
+    @Test fun theImportNeedsAFile() {
         val repository = Repository(SiteImportResult.Imported(1, "Fictitious HQ", 1_000, "field.admin"))
         model.bind(repository)
-        model.scanned(code)
         model.import(resolver) // no file yet
         assertTrue(repository.calls.isEmpty())
 
@@ -93,7 +72,7 @@ class SiteImportViewModelTest {
         assertFalse(choosing().file!!.deletable) // the provider can't say: no delete button
         model.import(resolver)
         waitFor { model.state is SiteImportState.Finished }
-        assertEquals(listOf("0".repeat(64) to false), repository.calls)
+        assertEquals(listOf(false), repository.calls)
         assertEquals(repository.answer, (model.state as SiteImportState.Finished).result)
     }
 
@@ -105,16 +84,15 @@ class SiteImportViewModelTest {
         repository.answer = SiteImportResult.Imported(1, "Fictitious HQ", 1_000, "field.admin")
         model.import(resolver, replaceNewerCopy = true)
         waitFor { (model.state as? SiteImportState.Finished)?.result is SiteImportResult.Imported }
-        assertEquals(listOf(false, true), repository.calls.map { it.second })
+        assertEquals(listOf(false, true), repository.calls)
     }
 
-    @Test fun aRefusalGoesBackToTheFileAndCode() {
-        val repository = Repository(SiteImportResult.Refused(SiteImportError.WRONG_FILE))
+    @Test fun aRefusalGoesBackToTheFile() {
+        val repository = Repository(SiteImportResult.Refused(SiteImportError.NOT_FOR_THIS_PHONE))
         ready(repository)
         model.import(resolver)
         waitFor { model.state is SiteImportState.Finished }
         model.tryAgain()
-        assertTrue(choosing().hasCode)
         assertEquals(file, choosing().file!!.uri)
     }
 
@@ -125,5 +103,19 @@ class SiteImportViewModelTest {
         assertEquals(SiteImportState.Choosing(), model.state)
         model.import(resolver)
         assertTrue(next.calls.isEmpty())
+    }
+
+    /** The packages-only start: the same owner keeps the import while the session opens under it. */
+    @Test fun theSameOwnerKeepsTheImportWhenItsImporterChanges() {
+        val owner = Any()
+        val calls = mutableListOf<String>()
+        model.bind(owner) { _, _ -> calls += "first"; SiteImportResult.Imported(1, "Fictitious HQ", 1_000, "field.admin") }
+        model.picked(resolver, file)
+        waitFor { choosing().file != null }
+        model.bind(owner) { _, _ -> calls += "second"; SiteImportResult.Imported(1, "Fictitious HQ", 1_000, "field.admin") }
+        assertEquals(file, choosing().file!!.uri)
+        model.import(resolver)
+        waitFor { model.state is SiteImportState.Finished }
+        assertEquals(listOf("second"), calls)
     }
 }

@@ -157,6 +157,9 @@ dependencies {
     implementation(libs.androidx.camera.view)
     implementation(libs.androidx.exifinterface)
     implementation(libs.mlkit.barcode.scanning)
+    // Site packages (issue #16): registration QR code and the packages-only lock.
+    implementation(libs.zxing.core)
+    implementation(libs.androidx.biometric)
 
     // JVM screenshot tests (app/src/test): Robolectric renders Compose, Roborazzi records and compares PNGs.
     testImplementation(libs.junit)

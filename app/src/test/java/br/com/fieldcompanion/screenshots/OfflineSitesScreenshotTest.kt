@@ -111,7 +111,7 @@ class OfflineSitesScreenshotTest {
         }
     }
 
-    @Test fun importAsksForThePackageFileAndItsCode() = ScreenVariant.entries.forEach { variant ->
+    @Test fun importAsksForThePackageFile() = ScreenVariant.entries.forEach { variant ->
         val repository = OfflineSitesFixture(online = false)
         showScreen(variant, { OfflineSitesScreen(repository) }) {
             val importAction = label(R.string.offline_sites_import)
@@ -123,6 +123,19 @@ class OfflineSitesScreenshotTest {
             compose.onNode(hasText(label(R.string.cancel)) and hasAnyAncestor(isDialog())).performClick()
             compose.waitForIdle()
             compose.onNode(hasText(label(R.string.site_import_intro))).assertDoesNotExist()
+        }
+    }
+
+    /** Packages-only mode (RFC §8.2): no catalog or download, and each imported copy shows its expiry. */
+    @Test fun packagesOnlyShowsTheExpiryAndNoDownloads() = ScreenVariant.entries.forEach { variant ->
+        val repository = OfflineSitesFixture(online = false, savedCopies = SAVED.drop(1), packagesOnly = true)
+        showScreen(variant, { OfflineSitesScreen(repository) }) {
+            waitForText(label(R.string.offline_sites_expires, "13 Feb 10:30"))
+            compose.onNodeWithText(label(R.string.packages_only_update_note)).assertExists()
+            compose.onNodeWithText(label(R.string.offline_sites_update_all)).assertDoesNotExist()
+            compose.onNodeWithText(label(R.string.offline_sites_update)).assertDoesNotExist()
+            compose.onNodeWithText(label(R.string.offline_sites_catalog_offline)).assertDoesNotExist()
+            captureScreen("offline-sites-packages-only", variant)
         }
     }
 
@@ -195,7 +208,7 @@ private val SYNC = java.time.Instant.parse("2026-02-06T13:30:00Z").toEpochMilli(
 private val SAVED = listOf(
     DownloadedSite(HQ, SYNC, 12_500_000, SiteCounts(24, 4)),
     // Imported from a site package (issue #16): labelled with its import and export, not as a sync.
-    DownloadedSite(BRANCH, SYNC, 3_700_000, SiteCounts(12, 2), importOrigin = SiteImportOrigin(SYNC + 3_600_000, "field.admin")),
+    DownloadedSite(BRANCH, SYNC, 3_700_000, SiteCounts(12, 2), importOrigin = SiteImportOrigin(SYNC + 3_600_000, "field.admin", SYNC + 7L * 24 * 3_600_000)),
 )
 private val CATALOG = listOf(CatalogSite(HQ, WEST), CatalogSite(BRANCH, NORTH), CatalogSite(WAREHOUSE, WEST))
 
@@ -206,6 +219,7 @@ private class OfflineSitesFixture(
     running: Map<Long, DownloadProgress> = emptyMap(),
     private val estimate: DownloadEstimate? = null,
     scheduled: Map<Long, DownloadJobState> = emptyMap(),
+    override val packagesOnly: Boolean = false,
 ) : FieldRepository by FakeFieldRepository(seedSampleData = false) {
     private var saved = savedCopies
     override val isOnline = MutableStateFlow(online)

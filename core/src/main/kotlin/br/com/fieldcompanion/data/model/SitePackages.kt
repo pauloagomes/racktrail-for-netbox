@@ -15,10 +15,11 @@ fun interface SitePackageFile {
 
 /**
  * Where an imported copy came from, so the screen can tell it from a sync: the copy's sync time is
- * the export time, [importedAtMillis] is when the phone imported it and [exportedBy] the NetBox user
- * who exported it. Null on a copy downloaded from NetBox.
+ * the export time, [importedAtMillis] is when the phone imported it, [exportedBy] the NetBox user
+ * who exported it and [expiresAtMillis] when its package expires (packages-only mode deletes the
+ * copy then). Null on a copy downloaded from NetBox.
  */
-data class SiteImportOrigin(val importedAtMillis: Long, val exportedBy: String)
+data class SiteImportOrigin(val importedAtMillis: Long, val exportedBy: String, val expiresAtMillis: Long)
 
 /** Why a package was not imported. The saved copy of the site, if any, is never touched. */
 enum class SiteImportError {

@@ -37,6 +37,8 @@ data class SiteEntity(
     @ColumnInfo(name = "imported_at") val importedAtMillis: Long? = null,
     /** The NetBox user who exported the imported package; null for a download. */
     @ColumnInfo(name = "exported_by") val exportedBy: String? = null,
+    /** When the imported package expires; packages-only mode deletes the copy then. Null for a download. */
+    @ColumnInfo(name = "package_expires_at") val packageExpiresAtMillis: Long? = null,
 )
 
 @Entity(
