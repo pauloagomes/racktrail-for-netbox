@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- CI: the NetBox plugin job pulls its Postgres and Redis images from the ECR Public mirror, because anonymous Docker Hub pulls failed with HTTP 429.
+
 ## [0.4.0] - 2026-12-16
 
 ### Added
