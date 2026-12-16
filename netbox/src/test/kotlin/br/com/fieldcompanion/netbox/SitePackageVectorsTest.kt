@@ -1,6 +1,5 @@
 package br.com.fieldcompanion.netbox
 
-import br.com.fieldcompanion.data.scan.SiteImportQrCode
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Base64
@@ -20,12 +19,13 @@ import org.junit.Test
 /**
  * Cross-language test vectors (netbox-plugin/tests/vectors): the package written by the NetBox
  * plugin's Python code opens here, and the one written here opens in the plugin's tests. Both hold
- * the records of records.json. Fictitious data and a test-only key.
+ * the records of records.json and are for one phone, whose test-only key is phone-test-key.pem.
+ * Fictitious data.
  */
 class SitePackageVectorsTest {
     private val dir = File(System.getProperty("user.dir")).resolve("../netbox-plugin/tests/vectors").canonicalFile
     private val spec = Json.parseToJsonElement(dir.resolve("records.json").readText()).jsonObject
-    private val key = Base64.getUrlDecoder().decode(spec.getValue("key").jsonPrimitive.content)
+    private val phone = TestPhoneKey.fromPem(dir.resolve("phone-test-key.pem").readText())
     private val headerSpec = spec.getValue("header").jsonObject
 
     private fun header() = SitePackageHeader(
@@ -40,10 +40,8 @@ class SitePackageVectorsTest {
 
     private fun checkVector(name: String) {
         val bytes = dir.resolve("$name.rtsite").readBytes()
-        val code = SiteImportQrCode.parse(dir.resolve("$name.uri").readText()) as SiteImportQrCode.Valid
-        assertArrayEquals(key, code.key())
-        assertEquals(SitePackageFormat.fingerprint(bytes.inputStream(), Long.MAX_VALUE).first, code.fingerprint)
-        SitePackageReader(bytes.inputStream(), code.key()).use { reader ->
+        assertEquals(spec.getValue("phone").jsonPrimitive.content, phone.phoneId)
+        SitePackageReader(bytes.inputStream(), phone).use { reader ->
             assertEquals(header(), reader.header)
             for (expected in spec.getValue("records").jsonArray.map { it.jsonObject }) {
                 when (val record = reader.next()) {
@@ -72,7 +70,7 @@ class SitePackageVectorsTest {
     @Test fun writeTheAppsVector() {
         assumeTrue(System.getenv("RACKTRAIL_WRITE_VECTORS") == "1")
         val out = ByteArrayOutputStream()
-        val writer = SitePackageWriter(out, key, header())
+        val writer = SitePackageWriter(out, listOf(phone.publicKey), header())
         for (record in spec.getValue("records").jsonArray.map { it.jsonObject }) {
             val type = record.getValue("type").jsonPrimitive.content
             if (type == "background") {
@@ -86,9 +84,6 @@ class SitePackageVectorsTest {
             }
         }
         writer.finish()
-        val bytes = out.toByteArray()
-        dir.resolve("kotlin-v1.rtsite").writeBytes(bytes)
-        val fingerprint = SitePackageFormat.fingerprint(bytes.inputStream(), Long.MAX_VALUE).first
-        dir.resolve("kotlin-v1.uri").writeText(SiteImportQrCode.encode(key, fingerprint) + "\n")
+        dir.resolve("kotlin-v1.rtsite").writeBytes(out.toByteArray())
     }
 }

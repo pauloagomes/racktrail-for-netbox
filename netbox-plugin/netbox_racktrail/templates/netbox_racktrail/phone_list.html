@@ -1,0 +1,56 @@
+{% extends 'generic/_base.html' %}
+
+{% block title %}RackTrail phones{% endblock %}
+
+{% block controls %}
+  {% if can_add %}
+    <a href="{% url 'plugins:netbox_racktrail:phone_add' %}" class="btn btn-primary">
+      <i class="mdi mdi-plus-thick" aria-hidden="true"></i> Register a phone
+    </a>
+  {% endif %}
+{% endblock %}
+
+{% block content %}
+<div class="card">
+  <div class="card-body">
+    <p class="text-muted">
+      Site packages are encrypted for registered phones and open only on them. Revoke a phone that
+      is lost or no longer used: it gets no new packages and its waiting package files are deleted.
+      Packages already on it stay readable there until they expire.
+    </p>
+  </div>
+  <table class="table table-hover">
+    <thead>
+      <tr><th>Name</th><th>Model</th><th>Fingerprint</th><th>Registered</th><th>Status</th><th></th></tr>
+    </thead>
+    <tbody>
+      {% for phone in phones %}
+        <tr>
+          <td>{{ phone.name }}</td>
+          <td>{{ phone.model|default:"—" }}</td>
+          <td><code>{{ phone.fingerprint }}</code></td>
+          <td>{{ phone.created|date:"SHORT_DATETIME_FORMAT" }} by {{ phone.registered_by_name|default:"—" }}</td>
+          <td>
+            {% if phone.revoked %}
+              <span class="text-muted">Revoked {{ phone.revoked|date:"SHORT_DATE_FORMAT" }}{% if phone.revoked_by_name %} by {{ phone.revoked_by_name }}{% endif %}</span>
+            {% else %}
+              Active
+            {% endif %}
+          </td>
+          <td class="text-end">
+            {% if can_revoke and not phone.revoked %}
+              <form method="post" action="{% url 'plugins:netbox_racktrail:phone_revoke' pk=phone.pk %}" class="d-inline"
+                    onsubmit="return confirm('Revoke {{ phone.name|escapejs }}? It gets no new packages, and its waiting package files are deleted.');">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-sm btn-outline-danger">Revoke</button>
+              </form>
+            {% endif %}
+          </td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="6" class="text-muted">No phones registered.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

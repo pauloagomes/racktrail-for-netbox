@@ -1,6 +1,6 @@
 {
-  "comment": "Fictitious site used by the cross-language test vectors (issue #16). Both writers produce a package of exactly these records; both readers check them.",
-  "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "comment": "Fictitious site used by the cross-language test vectors (issue #16). Both writers produce a package of exactly these records; both readers check them. Both are for one fictitious phone, whose test-only private key is phone-test-key.pem.",
+  "phone": "b7eff8c449f29a7cae6b438a394d01c0c2a2a7448a9a3141c7f0ff49bb1b109e",
   "header": {
     "instance": {"url": "https://netbox.example.test/", "id": "vector-instance"},
     "site": {"id": 1, "name": "Fictitious HQ"},

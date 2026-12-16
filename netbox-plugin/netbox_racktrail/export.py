@@ -13,7 +13,7 @@ import json
 import os
 import tempfile
 import uuid
-from typing import Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
 from django.conf import settings
@@ -25,10 +25,10 @@ from netbox.context import current_request
 from netbox.plugins import get_plugin_config
 from rest_framework.renderers import JSONRenderer
 
-from racktrail_package import MAX_VALIDITY, PackageWriter, import_uri, new_key
-from racktrail_package.format import file_fingerprint
+from racktrail_package import MAX_VALIDITY, PackageWriter, new_key
+from racktrail_package.format import MAX_RECIPIENTS
 
-from .models import SitePackageExport
+from .models import RackTrailPhone, SitePackageExport
 
 PLUGIN = "netbox_racktrail"
 
@@ -68,7 +68,6 @@ class ExportError(Exception):
 class ExportResult:
     record: SitePackageExport
     path: str
-    import_code: str
     skipped_backgrounds: int
 
 
@@ -315,11 +314,27 @@ def _snapshot() -> bool:
     return connection.vendor == "postgresql" and not connection.in_atomic_block
 
 
-def export_site(user, site_id: int, *, instance_url: str, days, include_backgrounds: Optional[bool] = None,
-                now: Optional[datetime.datetime] = None) -> ExportResult:
-    """Exports one site as ``user`` and records it. The import code is returned, never stored."""
+def check_phones(phones: Sequence[RackTrailPhone]) -> List[RackTrailPhone]:
+    """The phones a package is for: 1 to 64 registered phones, none revoked, each once."""
+    chosen = list(dict.fromkeys(phones))
+    if not chosen:
+        raise ExportError("Choose at least one registered phone: the package opens only on the phones it is for.")
+    if len(chosen) > MAX_RECIPIENTS:
+        raise ExportError(f"A package can be for {MAX_RECIPIENTS} phones at most.")
+    current = {p.pk: p for p in RackTrailPhone.objects.filter(pk__in=[p.pk for p in chosen], revoked__isnull=True)}
+    for phone in chosen:
+        if phone.pk not in current:
+            raise ExportError(f"The phone {phone.name} is revoked or no longer registered.")
+    return [current[p.pk] for p in chosen]
+
+
+def export_site(user, site_id: int, *, instance_url: str, days, phones: Sequence[RackTrailPhone],
+                include_backgrounds: Optional[bool] = None, now: Optional[datetime.datetime] = None) -> ExportResult:
+    """Exports one site as ``user`` for ``phones`` and records it. The package key is never
+    stored: the file carries it wrapped for each phone."""
     url = normalize_url(instance_url)
     lifetime = validity(days)
+    phones = check_phones(phones)
     if include_backgrounds is None:
         include_backgrounds = bool(setting("include_backgrounds"))
     now = (now or timezone.now()).replace(microsecond=0)
@@ -334,7 +349,7 @@ def export_site(user, site_id: int, *, instance_url: str, days, include_backgrou
         username=user.get_username(),
         instance_url=url,
         expires_at=now + lifetime,
-        fingerprint="",
+        phone_names=[p.name for p in phones],
         size=0,
     )
     path = package_path(record)
@@ -363,7 +378,8 @@ def export_site(user, site_id: int, *, instance_url: str, days, include_backgrou
             os.chmod(partial, 0o600)
             writer = PackageWriter(
                 handle,
-                key,
+                [bytes(p.public_key) for p in phones],
+                key=key,
                 instance_url=url,
                 instance_id=instance_id(),
                 site_id=site_id,
@@ -379,8 +395,6 @@ def export_site(user, site_id: int, *, instance_url: str, days, include_backgrou
         size = os.path.getsize(partial)
         if size > MAX_FILE_BYTES:
             raise ExportError("This site's package would be larger than the app can import.")
-        with open(partial, "rb") as handle:
-            fingerprint = file_fingerprint(handle)
         os.replace(partial, path)
     except BaseException:
         try:
@@ -389,11 +403,12 @@ def export_site(user, site_id: int, *, instance_url: str, days, include_backgrou
             pass
         raise
 
-    record.fingerprint = fingerprint
     record.size = size
     record.counts = counts
-    record.save()
-    return ExportResult(record=record, path=path, import_code=import_uri(key, fingerprint), skipped_backgrounds=skipped)
+    with transaction.atomic():
+        record.save()
+        record.phones.set(phones)
+    return ExportResult(record=record, path=path, skipped_backgrounds=skipped)
 
 
 def _site_name(api: _Api, site_id: int) -> str:
@@ -417,5 +432,5 @@ def _run_collect(writer, api, user, site_id, include_backgrounds, count) -> int:
 def download_name(record: SitePackageExport) -> str:
     safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in record.site_name).strip("-")[:60] or "site"
     # The export's own id keeps two exports of one site (or of two sites whose names clean up to the
-    # same text) from sharing a name: each file has its own key and import code.
+    # same text) from sharing a name.
     return f"racktrail-{safe}-{record.created:%Y%m%d-%H%M}-{record.file_id.hex[:8]}.rtsite"

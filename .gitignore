@@ -19,3 +19,4 @@ keystore.properties
 *.pfx
 __pycache__/
 *.pyc
+*.egg-info/

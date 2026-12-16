@@ -1,0 +1,81 @@
+{% extends 'generic/_base.html' %}
+{% load form_helpers %}
+
+{% block title %}Register a RackTrail phone{% endblock %}
+
+{% block content %}
+<div class="row">
+  <div class="col col-md-8">
+    <div class="card">
+      <h2 class="card-header">Register a phone</h2>
+      <div class="card-body">
+        <ol>
+          <li>On the phone, open RackTrail and go to <strong>Settings › Register this phone</strong>.</li>
+          <li>Scan its QR code with this computer's camera, or paste the code the phone shares.</li>
+          <li>Type the fingerprint you read <strong>on the phone's screen</strong>. NetBox registers the
+            phone only when the two match, so a code swapped on the way is refused.</li>
+        </ol>
+        <div id="racktrail-scan" class="mb-3" hidden>
+          <button type="button" class="btn btn-outline-primary" id="racktrail-scan-start">
+            <i class="mdi mdi-camera" aria-hidden="true"></i> Scan with the camera
+          </button>
+          <video id="racktrail-scan-video" playsinline muted style="display:none; max-width: 320px; width: 100%;" class="mt-2"></video>
+          <p id="racktrail-scan-status" class="text-muted mt-2"></p>
+        </div>
+        <form method="post" autocomplete="off">
+          {% csrf_token %}
+          {% render_form form %}
+          <button type="submit" class="btn btn-primary">Register</button>
+          <a href="{% url 'plugins:netbox_racktrail:phone_list' %}" class="btn btn-outline-secondary">Cancel</a>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  // Optional camera scan, where the browser can read QR codes itself (no library is loaded).
+  if (!("BarcodeDetector" in window) || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+  var box = document.getElementById("racktrail-scan");
+  var button = document.getElementById("racktrail-scan-start");
+  var video = document.getElementById("racktrail-scan-video");
+  var status = document.getElementById("racktrail-scan-status");
+  var code = document.getElementById("id_code");
+  if (!code) return;
+  box.hidden = false;
+  button.addEventListener("click", function () {
+    var detector = new BarcodeDetector({ formats: ["qr_code"] });
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } }).then(function (stream) {
+      video.srcObject = stream;
+      video.style.display = "block";
+      button.disabled = true;
+      status.textContent = "Point the camera at the phone's QR code.";
+      video.play();
+      var stop = function () {
+        stream.getTracks().forEach(function (track) { track.stop(); });
+        video.style.display = "none";
+        button.disabled = false;
+      };
+      var look = function () {
+        if (!stream.active) return;
+        detector.detect(video).then(function (found) {
+          var hit = found.find(function (b) { return (b.rawValue || "").indexOf("racktrail-phone:v1?") === 0; });
+          if (hit) {
+            code.value = hit.rawValue;
+            status.textContent = "Code read. Now type the fingerprint shown on the phone.";
+            stop();
+            var fingerprint = document.getElementById("id_fingerprint");
+            if (fingerprint) fingerprint.focus();
+          } else {
+            requestAnimationFrame(look);
+          }
+        }).catch(function () { requestAnimationFrame(look); });
+      };
+      look();
+    }).catch(function () {
+      status.textContent = "The camera isn't available. Paste the code the phone shares instead.";
+    });
+  });
+})();
+</script>
+{% endblock %}

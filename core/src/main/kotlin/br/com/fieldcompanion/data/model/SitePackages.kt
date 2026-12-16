@@ -3,15 +3,12 @@ package br.com.fieldcompanion.data.model
 import java.io.InputStream
 
 /*
- * Site packages (issue #16): a NetBox user exports a site as an encrypted file, and the technician
- * imports it as the site's offline copy, without reaching NetBox from the phone. Format and checks:
- * docs/site-package-format.md.
+ * Site packages (issue #16): a NetBox user exports a site as an encrypted file for one or more
+ * registered phones ([PhoneKey]), and the technician imports it as the site's offline copy, without
+ * reaching NetBox from the phone. Format and checks: docs/site-package-format.md.
  */
 
-/**
- * A package file the technician picked (the Storage Access Framework in the app). Opened twice:
- * once to check its fingerprint against the import code, once to read it.
- */
+/** A package file the technician picked (the Storage Access Framework in the app). */
 fun interface SitePackageFile {
     fun open(): InputStream
 }
@@ -25,19 +22,21 @@ data class SiteImportOrigin(val importedAtMillis: Long, val exportedBy: String)
 
 /** Why a package was not imported. The saved copy of the site, if any, is never touched. */
 enum class SiteImportError {
-    /** This repository has no NetBox session (sample data): there is nothing to tie the copy to. */
+    /** This repository has no NetBox instance (sample data): there is nothing to tie the copy to. */
     NOT_SUPPORTED,
+    /** This phone has no key yet: open its registration screen once, and have it registered in NetBox. */
+    PHONE_NOT_SET_UP,
     /** Not a RackTrail site package. */
     NOT_A_PACKAGE,
     /** A package of a format version this app does not read. */
     UNSUPPORTED_VERSION,
-    /** The import code was made for another file (its fingerprint does not match). */
-    WRONG_FILE,
-    /** The file does not decrypt with the code's key: damaged, truncated or tampered with. */
+    /** The package was exported for other phones; this phone's id is not among its recipients. */
+    NOT_FOR_THIS_PHONE,
+    /** The file does not decrypt with this phone's key: damaged, truncated or tampered with. */
     UNREADABLE,
     /** The package expired before the import. */
     EXPIRED,
-    /** Exported from another NetBox instance than the one this session is signed in to. */
+    /** Exported from another NetBox instance than this session's (signed in, or packages-only). */
     OTHER_INSTANCE,
     /** Over the size limits of a package (file, content, records or one record). */
     TOO_LARGE,
