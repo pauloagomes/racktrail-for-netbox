@@ -65,6 +65,8 @@
     <string name="filter_all_sites">All sites</string>
     <string name="a11y_filter_site">Filter by site</string>
     <string name="find_available_offline">Available offline</string>
+    <string name="find_tap_site">Tap a site to list its devices.</string>
+    <string name="a11y_find_site_devices">List the devices of %1$s</string>
     <string name="find_none_yet">None yet</string>
     <string name="find_offline_no_sites">Download a site while connected to NetBox to use offline search.</string>
     <string name="find_prompt">Type a name, IP address or asset tag,\nor pick a role or site to browse.</string>
@@ -178,6 +180,8 @@
     <!-- Offline sites management -->
     <string name="offline_sites_title">Offline sites</string>
     <string name="offline_sites_manage">Manage offline sites</string>
+    <string name="offline_sites_show_devices">See devices</string>
+    <string name="a11y_offline_sites_show_devices">See the devices of %1$s</string>
     <string name="offline_sites_search">Search sites</string>
     <string name="offline_sites_all_regions">All regions</string>
     <string name="offline_sites_catalog_offline">NetBox is offline. Showing the sites saved on this phone.</string>

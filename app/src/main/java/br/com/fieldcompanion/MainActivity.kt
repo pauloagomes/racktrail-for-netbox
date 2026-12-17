@@ -66,6 +66,8 @@ class MainActivity : AppCompatActivity() {
                 var offlineSitesFromSettings by rememberSaveable { mutableStateOf(false) }
                 var registering by rememberSaveable { mutableStateOf(false) }
                 var accountlessImport by rememberSaveable { mutableStateOf(false) }
+                // "See devices" after an import or on a saved copy: Find lists that site's devices next.
+                var siteDevices by rememberSaveable { mutableStateOf<Long?>(null) }
                 val locked by session.locked.collectAsState()
                 var noScreenLock by rememberSaveable { mutableStateOf(false) }
                 val current = active
@@ -79,6 +81,7 @@ class MainActivity : AppCompatActivity() {
                     if (current == null) {
                         settingsOpen = false
                         offlineSitesFromSettings = false
+                        siteDevices = null
                     }
                 }
                 if (showSettings || showLock || packagesOnly) SideEffect { setSecure(true) }
@@ -148,6 +151,15 @@ class MainActivity : AppCompatActivity() {
                                 onToggleOffline = current.toggleOffline,
                                 usingSampleData = current.credentials == null,
                                 offlineSitesBack = if (offlineSitesFromSettings) ({ offlineSitesFromSettings = false }) else null,
+                                siteDevices = siteDevices,
+                                onSiteDevices = { site ->
+                                    siteDevices = site
+                                    // From Settings' Offline sites too: leave Settings for Find.
+                                    if (site != null) {
+                                        offlineSitesFromSettings = false
+                                        settingsOpen = false
+                                    }
+                                },
                             )
                         }
                     }
@@ -160,6 +172,7 @@ class MainActivity : AppCompatActivity() {
                             accountless,
                             onClose = { accountlessImport = false },
                             intro = stringResource(R.string.site_import_intro_packages_only),
+                            onShowDevices = { site -> siteDevices = site },
                         )
                     }
                 }

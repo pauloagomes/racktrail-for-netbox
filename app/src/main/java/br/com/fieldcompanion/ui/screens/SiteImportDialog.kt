@@ -43,6 +43,8 @@ internal fun SiteImportDialog(
     model: SiteImportViewModel,
     onClose: () -> Unit,
     intro: String = stringResource(R.string.site_import_intro),
+    /** After an import, lists the site's devices in Find ("See devices"); null keeps only Close. */
+    onShowDevices: ((Long) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val resolver = context.contentResolver
@@ -104,7 +106,7 @@ internal fun SiteImportDialog(
             confirmButton = { OfflineSiteAction(R.string.cancel, model::cancelImport) },
         )
 
-        is SiteImportState.Finished -> ImportResult(state, context, close, model, onRegisterPhone = { registering = true })
+        is SiteImportState.Finished -> ImportResult(state, context, close, model, onRegisterPhone = { registering = true }, onShowDevices = onShowDevices)
     }
 }
 
@@ -115,6 +117,7 @@ private fun ImportResult(
     close: () -> Unit,
     model: SiteImportViewModel,
     onRegisterPhone: () -> Unit,
+    onShowDevices: ((Long) -> Unit)? = null,
 ) {
     val resolver = context.contentResolver
     when (val result = state.result) {
@@ -129,12 +132,21 @@ private fun ImportResult(
                         false -> Text(stringResource(R.string.site_import_file_not_deleted), Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                         null -> Text(stringResource(if (state.file.deletable) R.string.site_import_delete_note else R.string.site_import_delete_elsewhere))
                     }
+                    // Next to its note, so the dialog's own buttons are only "Close" and the way on.
+                    if (onShowDevices != null && state.file.deletable && state.fileDeleted == null) {
+                        OfflineSiteAction(R.string.site_import_delete_file, { model.deleteFile(resolver) })
+                    }
                 }
             },
             dismissButton = {
-                if (state.file.deletable && state.fileDeleted == null) OfflineSiteAction(R.string.site_import_delete_file, { model.deleteFile(resolver) })
+                if (onShowDevices != null) OfflineSiteAction(R.string.site_import_close, close)
+                else if (state.file.deletable && state.fileDeleted == null) OfflineSiteAction(R.string.site_import_delete_file, { model.deleteFile(resolver) })
             },
-            confirmButton = { OfflineSiteAction(R.string.site_import_close, close, primary = true) },
+            confirmButton = {
+                // The way on from an import: the site's devices, instead of a dead end on Offline sites.
+                if (onShowDevices != null) OfflineSiteAction(R.string.offline_sites_show_devices, { close(); onShowDevices(result.siteId) }, primary = true)
+                else OfflineSiteAction(R.string.site_import_close, close, primary = true)
+            },
         )
 
         is SiteImportResult.OlderThanCopy -> AlertDialog(
