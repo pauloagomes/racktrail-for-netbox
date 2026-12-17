@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -136,6 +137,10 @@ fun FieldApp(
     onToggleOffline: (() -> Unit)?,
     usingSampleData: Boolean,
     offlineSitesBack: (() -> Unit)? = null,
+    /** A site whose devices Find should list next ("See devices"); null once Find has shown it. */
+    siteDevices: Long? = null,
+    /** Asks Find for a site's devices (from Offline sites or an import), or null once it is shown. */
+    onSiteDevices: (Long?) -> Unit = {},
 ) {
     BackHandler(enabled = offlineSitesBack != null) { offlineSitesBack?.invoke() }
     val nav = rememberNavController()
@@ -218,11 +223,10 @@ fun FieldApp(
                 // padding this box for it too squeezed the screen into a strip above an empty block.
                 if (offlineSitesBack != null) {
                     Box(Modifier.weight(1f).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
-                        OfflineSitesScreen(repository)
+                        OfflineSitesScreen(repository, onShowDevices = onSiteDevices)
                     }
                 } else {
-                    Box(Modifier.weight(1f)) { FieldNavHost(nav) }
-                    BottomBar(nav, entry)
+                    FieldTabs(nav, siteDevices, onSiteDevices)
                 }
             }
             SnackbarHost(
@@ -242,17 +246,56 @@ fun FieldApp(
 
 private fun NavBackStackEntry.isTabRoot(): Boolean = Tab.entries.any { it.route == destination.route }
 
+/**
+ * The screens and the bottom bar. A request for a site's devices ([siteDevices]) goes back to the
+ * Find root, from any tab or pushed screen, and Find filters by that site.
+ */
 @Composable
-private fun FieldNavHost(nav: NavHostController) {
+internal fun ColumnScope.FieldTabs(nav: NavHostController, siteDevices: Long?, onSiteDevices: (Long?) -> Unit) {
+    val entry by nav.currentBackStackEntryAsState()
+    Box(Modifier.weight(1f)) { FieldNavHost(nav, siteDevices, onSiteDevices) }
+    BottomBar(nav, entry)
+    LaunchedEffect(nav, siteDevices) {
+        // Find is the start destination, always at the bottom of the stack: pop everything above it.
+        if (siteDevices != null && nav.currentDestination?.route != Routes.FIND) nav.popBackStack(Routes.FIND, inclusive = false)
+    }
+}
+
+/**
+ * Opens a tab. Tapping the tab that is already open goes back to its first screen: restoring its
+ * saved stack there would keep a pushed screen (Offline sites, a device, a rack) on top, and the
+ * tap would seem to do nothing. Another tab keeps where it was, as before.
+ */
+internal fun NavHostController.openTab(route: String, activeRoot: String?) {
+    if (activeRoot == route) {
+        popBackStack(route, inclusive = false)
+        return
+    }
+    navigate(route) {
+        popUpTo(graph.findStartDestination().id) { saveState = true }
+        launchSingleTop = true
+        restoreState = true
+    }
+}
+
+@Composable
+private fun FieldNavHost(nav: NavHostController, siteDevices: Long?, onSiteDevices: (Long?) -> Unit) {
     val openDevice: (Long) -> Unit = { nav.navigate(Routes.device(it)) }
     val openRack: (Long) -> Unit = { nav.navigate(Routes.rack(it)) }
     val openMap: (MapRef) -> Unit = { nav.navigate(Routes.plan(it)) }
     val openOfflineSites: () -> Unit = { nav.navigate(Routes.OFFLINE_SITES) { launchSingleTop = true } }
 
     NavHost(nav, startDestination = Routes.FIND) {
-        composable(Routes.FIND) { FindScreen(onOpenDevice = openDevice, onOpenOfflineSites = openOfflineSites) }
+        composable(Routes.FIND) {
+            FindScreen(
+                onOpenDevice = openDevice,
+                onOpenOfflineSites = openOfflineSites,
+                siteRequest = siteDevices,
+                onSiteRequestHandled = { onSiteDevices(null) },
+            )
+        }
         composable(Routes.RACKS) { RacksScreen(onOpenRack = openRack, onOpenOfflineSites = openOfflineSites) }
-        composable(Routes.OFFLINE_SITES) { OfflineSitesScreen(LocalRepository.current) }
+        composable(Routes.OFFLINE_SITES) { OfflineSitesScreen(LocalRepository.current, onShowDevices = onSiteDevices) }
         composable(Routes.WORK) { WorkListScreen(onOpenDevice = openDevice) }
         composable(Routes.MAPS) { MapsScreen(null, null, onOpenDevice = openDevice, onOpenRack = openRack) }
         composable(
@@ -338,13 +381,7 @@ private fun BottomBar(nav: NavHostController, entry: NavBackStackEntry?) {
                 Modifier
                     .weight(1f)
                     .heightIn(min = 72.dp)
-                    .clickable(role = Role.Tab) {
-                        nav.navigate(tab.navRoute) {
-                            popUpTo(nav.graph.findStartDestination().id) { saveState = true }
-                            launchSingleTop = true
-                            restoreState = true
-                        }
-                    }
+                    .clickable(role = Role.Tab) { nav.openTab(tab.navRoute, activeRoot) }
                     .semantics { this.selected = selected },
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),

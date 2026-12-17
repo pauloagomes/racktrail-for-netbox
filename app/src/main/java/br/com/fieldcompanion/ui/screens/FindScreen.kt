@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -26,6 +27,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import br.com.fieldcompanion.R
@@ -68,7 +74,13 @@ private const val PAGE_SIZE = 25
 /** RFC 6.1 — Find a device by name, IP address or asset tag, filtered by type and site. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun FindScreen(onOpenDevice: (Long) -> Unit, onOpenOfflineSites: () -> Unit) {
+fun FindScreen(
+    onOpenDevice: (Long) -> Unit,
+    onOpenOfflineSites: () -> Unit,
+    /** A site to filter by, asked from Offline sites or an import ("See devices"). */
+    siteRequest: Long? = null,
+    onSiteRequestHandled: () -> Unit = {},
+) {
     val repo = LocalRepository.current
     val messenger = LocalMessenger.current
     val online by repo.isOnline.collectAsState()
@@ -91,6 +103,24 @@ fun FindScreen(onOpenDevice: (Long) -> Unit, onOpenOfflineSites: () -> Unit) {
     val siteId = siteList.firstOrNull { it.name == siteName }?.id
 
     val filters = DeviceFilters(roleId = roleId, siteId = siteId)
+
+    // "See devices": list the whole site, with nothing typed and no role, once its name is known.
+    LaunchedEffect(siteRequest, sites) {
+        val requested = siteRequest ?: return@LaunchedEffect
+        when (val loaded = sites) {
+            is Load.Ready -> {
+                loaded.value.firstOrNull { it.id == requested }?.let { site ->
+                    siteName = site.name
+                    roleName = null
+                    typed = ""
+                    scanned = null
+                }
+                onSiteRequestHandled()
+            }
+            is Load.Failed -> onSiteRequestHandled()
+            else -> Unit
+        }
+    }
     // Blank search and no filter: don't load the whole inventory, ask the user what to look for.
     val idle = query.isBlank() && filters.isEmpty
     val results by rememberLoad(query, filters, online, downloads) {
@@ -158,11 +188,21 @@ fun FindScreen(onOpenDevice: (Long) -> Unit, onOpenOfflineSites: () -> Unit) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Eyebrow(stringResource(R.string.find_available_offline))
                     if (siteList.isEmpty()) Text(stringResource(R.string.find_none_yet), style = Field.type.sub, color = Field.colors.muted)
+                    else if (siteName == null) Text(stringResource(R.string.find_tap_site), style = Field.type.sub, color = Field.colors.muted)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         siteList.forEach { s ->
                             val synced = downloads[s.id]?.syncedAtMillis ?: return@forEach
-                            Column(Modifier.fieldCard().padding(horizontal = 12.dp, vertical = 8.dp)) {
-                                Text(s.name, style = Field.type.bodyStrong.copy(fontSize = Field.type.sub.fontSize), color = Field.colors.fg)
+                            val chosen = siteName == s.name
+                            val description = stringResource(R.string.a11y_find_site_devices, s.name)
+                            // A tap lists the site's devices (the same as the site filter); a second tap clears it.
+                            Column(
+                                Modifier
+                                    .fieldCard(borderColor = if (chosen) Field.colors.accent else Field.colors.line)
+                                    .clickable(role = Role.Button) { siteName = if (chosen) null else s.name }
+                                    .semantics { contentDescription = description; selected = chosen }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                            ) {
+                                Text(s.name, style = Field.type.bodyStrong.copy(fontSize = Field.type.sub.fontSize), color = if (chosen) Field.colors.accent else Field.colors.fg)
                                 Text(
                                     stringResource(R.string.synced_at, formatSync(synced)),
                                     style = Field.type.caption.copy(fontSize = Field.type.eyebrow.fontSize),

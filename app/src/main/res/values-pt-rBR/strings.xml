@@ -58,6 +58,8 @@
     <string name="filter_all_sites">Todos os sites</string>
     <string name="a11y_filter_site">Filtrar por site</string>
     <string name="find_available_offline">Disponível offline</string>
+    <string name="find_tap_site">Toque em um site para listar os dispositivos.</string>
+    <string name="a11y_find_site_devices">Listar os dispositivos de %1$s</string>
     <string name="find_none_yet">Nenhum ainda</string>
     <string name="find_offline_no_sites">Conecte-se ao NetBox e baixe um site para buscar offline.</string>
     <string name="find_prompt">Digite um nome, endereço IP ou patrimônio,\nou escolha uma função ou site.</string>
@@ -370,6 +372,8 @@
     <!-- Offline sites management -->
     <string name="offline_sites_title">Sites offline</string>
     <string name="offline_sites_manage">Gerenciar sites offline</string>
+    <string name="offline_sites_show_devices">Ver dispositivos</string>
+    <string name="a11y_offline_sites_show_devices">Ver os dispositivos de %1$s</string>
     <string name="offline_sites_search">Buscar sites</string>
     <string name="offline_sites_all_regions">Todas as regiões</string>
     <string name="offline_sites_catalog_offline">O NetBox está offline. Exibindo os sites salvos neste celular.</string>

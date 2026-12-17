@@ -106,7 +106,11 @@ private data class SiteRow(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun OfflineSitesScreen(repository: FieldRepository) {
+internal fun OfflineSitesScreen(
+    repository: FieldRepository,
+    /** Lists a saved site's devices in Find ("See devices"); null hides the action. */
+    onShowDevices: ((Long) -> Unit)? = null,
+) {
     val scope = rememberCoroutineScope()
     val online by repository.isOnline.collectAsState()
     val downloads by repository.downloads.collectAsState()
@@ -247,6 +251,7 @@ internal fun OfflineSitesScreen(repository: FieldRepository) {
                 onEstimate = { action = SiteAction.Estimate(row) },
                 onDelete = { action = SiteAction.Delete(row) },
                 onCancel = { repository.cancelDownload(row.id) },
+                onShowDevices = onShowDevices?.let { show -> { show(row.id) } },
             )
         }
         if (current?.hasMore == true) item {
@@ -275,7 +280,7 @@ internal fun OfflineSitesScreen(repository: FieldRepository) {
         repository.scheduledDownloads.value?.containsKey(siteId) != false
     fun hasActiveDownloads() = repository.downloadsInProgress.value.isNotEmpty() || repository.downloadProgress.value.isNotEmpty() ||
         repository.scheduledDownloads.value?.isNotEmpty() != false
-    if (importOpen) SiteImportDialog(siteImport, onClose = { importOpen = false; reload++ })
+    if (importOpen) SiteImportDialog(siteImport, onClose = { importOpen = false; reload++ }, onShowDevices = onShowDevices)
     val dismiss = { action = null }
     when (val pending = action) {
         is SiteAction.Estimate -> EstimateDialog(repository, pending.row, online, dismiss) {
@@ -371,6 +376,7 @@ private fun OfflineSiteCard(
     onEstimate: () -> Unit,
     onDelete: () -> Unit,
     onCancel: () -> Unit,
+    onShowDevices: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     Column(
@@ -418,6 +424,12 @@ private fun OfflineSiteCard(
             }
         } else {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // The way on from a saved copy: its devices in Find, with or without NetBox.
+                if (row.downloaded && onShowDevices != null) OfflineSiteAction(
+                    R.string.offline_sites_show_devices, onShowDevices,
+                    description = stringResource(R.string.a11y_offline_sites_show_devices, row.name),
+                    primary = true,
+                )
                 if (!packagesOnly) OfflineSiteAction(
                     if (row.downloaded) R.string.offline_sites_update else R.string.download,
                     onEstimate,

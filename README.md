@@ -12,6 +12,10 @@ RackTrail helps field technicians find NetBox devices, racks, connections, and f
 |---|---|---|
 | ![Photo preview with stamp](docs/screenshots/photo-preview-stamp.png) | ![Account screen showing the app version](docs/screenshots/account-version.png) | |
 
+| Site package imported | Offline sites with See devices | Find listing a saved site (Português) |
+|---|---|---|
+| ![Import result with the See devices button](docs/screenshots/site-import-done.png) | ![Offline sites with the See devices button](docs/screenshots/offline-sites-see-devices.png) | ![Find listing the devices of the saved site HQ, in Brazilian Portuguese](docs/screenshots/find-site-devices-pt-br.png) |
+
 Screenshots use sample data.
 
 ## Languages

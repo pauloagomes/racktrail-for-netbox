@@ -2,8 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- **See devices** leads from a site copy to its devices: on each saved site in Offline sites and in the import's result (also from Settings and in packages-only mode), it opens Find filtered by that site. Offline, the saved sites on Find can be tapped to list their devices (a second tap clears the filter).
+
 ### Fixed
 
+- Tapping the tab that is already open goes back to its first screen. It restored the tab's saved screens, so Offline sites (or a pushed device, rack or trace) stayed on screen and **Find** seemed to do nothing.
 - CI: the NetBox plugin job pulls its Postgres and Redis images from the ECR Public mirror, because anonymous Docker Hub pulls failed with HTTP 429.
 
 ## [0.4.0] - 2026-12-16
