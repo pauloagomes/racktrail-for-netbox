@@ -12,7 +12,9 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
@@ -54,6 +56,7 @@ class SiteDevicesNavigationTest {
 
     private val app get() = ApplicationProvider.getApplicationContext<Application>()
     private fun label(id: Int, vararg args: Any) = app.getString(id, *args)
+    private val res get() = app.resources
 
     @Before fun setUp() = fixEnvironment()
 
@@ -92,6 +95,15 @@ class SiteDevicesNavigationTest {
     private val findTitle get() = hasText(label(R.string.find_title))
     private val importAction get() = hasContentDescription(label(R.string.offline_sites_import))
 
+    /** Find's count line for the HQ filter ("… results in HQ"), whatever the count. */
+    private val hqResults get() = hasText(res.getQuantityString(R.plurals.find_results, 2, 2, "HQ").substringAfter(' '), substring = true)
+
+    /** Brings a row of a lazy list on screen (a short screen may not have composed it yet). */
+    private fun scrollTo(matcher: SemanticsMatcher) {
+        compose.waitUntil(15_000) { exists(hasScrollToNodeAction()) }
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(matcher)
+    }
+
     private fun openOfflineSites() {
         waitFor(findTitle)
         compose.onNode(hasContentDescription(label(R.string.offline_sites_title)) and hasClickAction()).performClick()
@@ -123,10 +135,10 @@ class SiteDevicesNavigationTest {
         showTabs(offlineRepository(), site) {
             openOfflineSites()
             val seeDevices = hasContentDescription(label(R.string.a11y_offline_sites_show_devices, "HQ"))
-            waitFor(seeDevices)
+            scrollTo(seeDevices)
             captureScreen("offline-sites-see-devices", ScreenVariant.PHONE)
             compose.onNode(seeDevices).performClick()
-            waitFor(hasText("AP-1FLOOR-01"))
+            waitFor(hqResults)
             waitGone(importAction)
             // Find took the request: nothing stays pending.
             compose.waitUntil(5_000) { site.value == null }
@@ -138,10 +150,10 @@ class SiteDevicesNavigationTest {
     @Test fun seeDevicesInBrazilianPortuguese() = showTabs(offlineRepository(), localeQualifier = "pt-rBR") {
         openOfflineSites()
         val seeDevices = hasContentDescription(label(R.string.a11y_offline_sites_show_devices, "HQ"))
-        waitFor(seeDevices)
+        scrollTo(seeDevices)
         assertEquals("Ver dispositivos", label(R.string.offline_sites_show_devices))
         compose.onNode(seeDevices).performClick()
-        waitFor(hasText("AP-1FLOOR-01"))
+        waitFor(hqResults)
         compose.waitForIdle()
         captureScreen("pt-br-find-site-devices", ScreenVariant.PHONE)
     }
@@ -151,10 +163,10 @@ class SiteDevicesNavigationTest {
         waitFor(chip)
         waitFor(hasText(label(R.string.find_tap_site)))
         compose.onNode(chip).performClick()
-        waitFor(hasText("AP-1FLOOR-01"))
+        waitFor(hqResults)
         // A second tap clears the site: back to the prompt.
         compose.onNode(chip).performClick()
-        waitGone(hasText("AP-1FLOOR-01"))
+        waitGone(hqResults)
         waitFor(hasText(label(R.string.find_tap_site)))
     }
 

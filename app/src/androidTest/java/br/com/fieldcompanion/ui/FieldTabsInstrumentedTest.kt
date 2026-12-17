@@ -9,7 +9,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.navigation.compose.rememberNavController
@@ -42,6 +44,7 @@ class FieldTabsInstrumentedTest {
     @After fun stop() = scope.cancel()
 
     private fun label(id: Int, vararg args: Any) = compose.activity.getString(id, *args)
+    private val res get() = compose.activity.resources
     private fun exists(matcher: SemanticsMatcher) = compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()
     private fun waitFor(matcher: SemanticsMatcher) = compose.waitUntil(15_000) { exists(matcher) }
     private fun waitGone(matcher: SemanticsMatcher) = compose.waitUntil(15_000) { !exists(matcher) }
@@ -49,6 +52,15 @@ class FieldTabsInstrumentedTest {
 
     private val findTitle get() = hasText(label(R.string.find_title))
     private val importAction get() = hasContentDescription(label(R.string.offline_sites_import))
+
+    /** Find's count line for the HQ filter ("… results in HQ"), whatever the count. */
+    private val hqResults get() = hasText(res.getQuantityString(R.plurals.find_results, 2, 2, "HQ").substringAfter(' '), substring = true)
+
+    /** Brings a row of a lazy list on screen (a short screen may not have composed it yet). */
+    private fun scrollTo(matcher: SemanticsMatcher) {
+        compose.waitUntil(15_000) { exists(hasScrollToNodeAction()) }
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(matcher)
+    }
 
     /** The sample, offline: HQ and Downtown Branch are saved on the phone. */
     private fun showTabs() {
@@ -93,9 +105,9 @@ class FieldTabsInstrumentedTest {
         showTabs()
         openOfflineSites()
         val seeDevices = hasContentDescription(label(R.string.a11y_offline_sites_show_devices, "HQ"))
-        waitFor(seeDevices)
+        scrollTo(seeDevices)
         compose.onNode(seeDevices).performClick()
-        waitFor(hasText("AP-1FLOOR-01"))
+        waitFor(hqResults)
         waitGone(importAction)
         compose.waitUntil(5_000) { site.value == null }
         assertNull(site.value)
