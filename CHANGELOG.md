@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-17
+
 ### Added
 
 - **See devices** leads from a site copy to its devices: on each saved site in Offline sites and in the import's result (also from Settings and in packages-only mode), it opens Find filtered by that site. Offline, the saved sites on Find can be tapped to list their devices (a second tap clears the filter).
