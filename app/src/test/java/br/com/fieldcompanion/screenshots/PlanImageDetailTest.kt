@@ -2,6 +2,7 @@ package br.com.fieldcompanion.screenshots
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
@@ -20,12 +21,15 @@ import br.com.fieldcompanion.data.local.PlanImageType
 import br.com.fieldcompanion.data.model.PlanBackground
 import br.com.fieldcompanion.ui.LocalPlanImages
 import br.com.fieldcompanion.ui.LocalRepository
+import br.com.fieldcompanion.ui.PlanRegionDecoder
+import br.com.fieldcompanion.ui.openPlanRegionDecoder
 import br.com.fieldcompanion.ui.screens.MapsScreen
 import br.com.fieldcompanion.ui.screens.PlanDetailCurrent
 import br.com.fieldcompanion.ui.screens.PlanImageLoaded
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -47,7 +51,31 @@ class PlanImageDetailTest {
 
     private val app get() = ApplicationProvider.getApplicationContext<Application>()
 
-    @Before fun setUp() = fixEnvironment()
+    private val androidDecoder = openPlanRegionDecoder
+
+    @Before fun setUp() {
+        fixEnvironment()
+        // Robolectric has no real BitmapRegionDecoder (the emulator tests check Android's): decode
+        // the image at the sample size and cut the region out, which draws the same pixels.
+        openPlanRegionDecoder = ::croppingDecoder
+    }
+
+    @After fun tearDown() {
+        openPlanRegionDecoder = androidDecoder
+    }
+
+    private fun croppingDecoder(bytes: ByteArray): PlanRegionDecoder = object : PlanRegionDecoder {
+        override var isClosed = false
+        override fun decode(region: android.graphics.Rect, sample: Int): Bitmap? {
+            val whole = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+            val x = region.left / sample
+            val y = region.top / sample
+            val w = minOf(region.width() / sample, whole.width - x)
+            val h = minOf(region.height() / sample, whole.height - y)
+            return Bitmap.createBitmap(whole, x, y, w, h).also { if (it !== whole) whole.recycle() }
+        }
+        override fun close() { isClosed = true }
+    }
 
     /** Offline, the sample's HQ saved with an image background on its first plan. */
     private fun repository(): FakeFieldRepository {

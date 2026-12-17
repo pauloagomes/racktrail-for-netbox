@@ -1,10 +1,12 @@
 package br.com.fieldcompanion.ui
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
 import android.os.Build
+import androidx.annotation.VisibleForTesting
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.State
@@ -28,6 +30,22 @@ private const val MAX_DECODE_PX = 2048
 /** Most pixels one detail decode may hold (about 24 MB in ARGB), whatever the screen. */
 private const val MAX_DETAIL_PIXELS = 6_000_000L
 
+/** Decodes parts of one encoded image at full resolution. */
+internal interface PlanRegionDecoder {
+    val isClosed: Boolean
+
+    /** The part [region] (image pixels), subsampled by [sample]; null when it can't be decoded. */
+    fun decode(region: Rect, sample: Int): Bitmap?
+    fun close()
+}
+
+/**
+ * Opens a [PlanRegionDecoder] for an encoded image, or null. Android's [BitmapRegionDecoder];
+ * screenshot tests swap it, because Robolectric has no real one.
+ */
+@VisibleForTesting
+internal var openPlanRegionDecoder: (ByteArray) -> PlanRegionDecoder? = ::androidRegionDecoder
+
 /**
  * A plan background. [preview] is the whole image, subsampled to [MAX_DECODE_PX] on its longest
  * side. [detail] decodes one part of the full-size image, so a zoomed-in plan shows the image's own
@@ -37,7 +55,7 @@ class PlanImage internal constructor(
     val preview: ImageBitmap,
     val width: Int,
     val height: Int,
-    private val decoder: BitmapRegionDecoder?,
+    private val decoder: PlanRegionDecoder?,
 ) {
     /** True when [detail] can decode parts of the full image (the preview was subsampled). */
     val hasDetail: Boolean get() = decoder != null
@@ -52,8 +70,8 @@ class PlanImage internal constructor(
         if (region.width().toLong() / sample * (region.height().toLong() / sample) > MAX_DETAIL_PIXELS) return null
         return try {
             synchronized(this) {
-                if (d.isRecycled) null
-                else d.decodeRegion(region, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+                if (d.isClosed) null
+                else d.decode(region, sample)?.asImageBitmap()
             }
         } catch (_: OutOfMemoryError) {
             null
@@ -62,7 +80,7 @@ class PlanImage internal constructor(
         }
     }
 
-    internal fun close() = synchronized(this) { decoder?.recycle() }
+    internal fun close() = synchronized(this) { decoder?.close() }
 
     companion object {
         /**
@@ -113,19 +131,27 @@ internal fun decodePlanImage(bytes: ByteArray): PlanImage? {
         null
     } ?: return null
     // Only worth it when the preview was subsampled: otherwise it already has every pixel.
-    val decoder = if (sample > 1) regionDecoder(bytes) else null
+    val decoder = if (sample > 1) openPlanRegionDecoder(bytes) else null
     return PlanImage(preview, bounds.outWidth, bounds.outHeight, decoder)
 }
 
-private fun regionDecoder(bytes: ByteArray): BitmapRegionDecoder? = try {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        BitmapRegionDecoder.newInstance(bytes, 0, bytes.size)
-    } else {
-        @Suppress("DEPRECATION")
-        BitmapRegionDecoder.newInstance(bytes, 0, bytes.size, false)
+private fun androidRegionDecoder(bytes: ByteArray): PlanRegionDecoder? {
+    val decoder = try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            BitmapRegionDecoder.newInstance(bytes, 0, bytes.size)
+        } else {
+            @Suppress("DEPRECATION")
+            BitmapRegionDecoder.newInstance(bytes, 0, bytes.size, false)
+        }
+    } catch (_: Exception) {
+        null
+    } catch (_: OutOfMemoryError) {
+        null
+    } ?: return null
+    return object : PlanRegionDecoder {
+        override val isClosed: Boolean get() = decoder.isRecycled
+        override fun decode(region: Rect, sample: Int): Bitmap? =
+            decoder.decodeRegion(region, BitmapFactory.Options().apply { inSampleSize = sample })
+        override fun close() = decoder.recycle()
     }
-} catch (_: Exception) {
-    null
-} catch (_: OutOfMemoryError) {
-    null
 }
