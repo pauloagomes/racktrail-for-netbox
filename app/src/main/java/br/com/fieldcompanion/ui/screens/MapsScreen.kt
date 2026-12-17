@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -58,6 +59,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -79,6 +81,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -101,6 +104,7 @@ import br.com.fieldcompanion.ui.Load
 import br.com.fieldcompanion.ui.LoadingRow
 import br.com.fieldcompanion.ui.LocalMessenger
 import br.com.fieldcompanion.ui.LocalRepository
+import br.com.fieldcompanion.ui.PlanImage
 import br.com.fieldcompanion.ui.components.ButtonRow
 import br.com.fieldcompanion.ui.components.FullScreenDialog
 import br.com.fieldcompanion.ui.components.ButtonStyle
@@ -119,7 +123,13 @@ import br.com.fieldcompanion.ui.rememberPlanBackground
 import br.com.fieldcompanion.ui.theme.Field
 import br.com.fieldcompanion.ui.theme.FieldColors
 import br.com.fieldcompanion.ui.theme.FieldFonts
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Floor plans from the netbox-map plugin. Opened from the Maps tab (pick a plan) or from a device
@@ -241,11 +251,77 @@ fun MapsScreen(
 
 /* ---------- viewport (zoom & pan) ---------- */
 
+/** Wait after the view stops moving before decoding its part of the background at full resolution. */
+private const val DETAIL_DELAY_MS = 150L
+
 class PlanViewport(initialZoom: Float) {
     var zoom by mutableFloatStateOf(initialZoom)
     var offset by mutableStateOf(Offset.Zero)
+
+    /** Largest zoom for the plan on screen: higher when its background image has more detail to show. */
+    var maxZoom by mutableFloatStateOf(DEFAULT_MAX)
     fun reset(z: Float) { zoom = z; offset = Offset.Zero }
-    companion object { const val MIN = 1f; const val MAX = 4f }
+    companion object {
+        const val MIN = 1f
+        const val DEFAULT_MAX = 4f
+
+        /** Upper bound of [maxZoom], whatever the image. */
+        const val LIMIT = 12f
+
+        /**
+         * Zoom at which [image] fills about two screen pixels per image pixel, at [base] screen
+         * pixels per plan pixel; [DEFAULT_MAX] at least, [LIMIT] at most.
+         */
+        fun maxZoomFor(plan: FloorPlan, image: PlanImage?, base: Float): Float {
+            if (image == null || !image.hasDetail || !plan.hasSize || base <= 0f) return DEFAULT_MAX
+            val density = maxOf(image.width.toFloat() / plan.widthPx, image.height.toFloat() / plan.heightPx)
+            return (2f * density / base).coerceIn(DEFAULT_MAX, LIMIT)
+        }
+    }
+}
+
+/** Semantics for tests: true while the canvas shows the background's detail decoded for the current view. */
+internal val PlanDetailCurrent = SemanticsPropertyKey<Boolean>("PlanDetailCurrent")
+
+/** Semantics for tests: true once the plan's background image is decoded. */
+internal val PlanImageLoaded = SemanticsPropertyKey<Boolean>("PlanImageLoaded")
+
+/**
+ * One part of the background at full resolution, decoded for [request], shown for the view at
+ * [zoom] and [offset]. [planRect] is where it goes, in plan pixels.
+ */
+private class PlanDetail(val request: DetailRequest, val bitmap: ImageBitmap, val zoom: Float, val offset: Offset) {
+    val planRect get() = request.planRect
+}
+
+private data class DetailRequest(val left: Int, val top: Int, val right: Int, val bottom: Int, val sample: Int, val kx: Float, val ky: Float) {
+    val region get() = android.graphics.Rect(left, top, right, bottom)
+    val planRect get() = Rect(left / kx, top / ky, right / kx, bottom / ky)
+}
+
+/**
+ * The part of [image] that the view shows at [scale] screen pixels per plan pixel and [offset], and
+ * the sample size that keeps it sharp; null when the whole-image preview is already sharp enough.
+ */
+private fun detailRequest(plan: FloorPlan, image: PlanImage, scale: Float, offset: Offset, viewW: Float, viewH: Float): DetailRequest? {
+    if (!image.hasDetail || !plan.hasSize || scale <= 0f) return null
+    // Screen pixels per preview pixel: up to a little over 1, the preview is sharp.
+    if (scale * plan.widthPx / image.preview.width <= 1.2f) return null
+    val kx = image.width.toFloat() / plan.widthPx
+    val ky = image.height.toFloat() / plan.heightPx
+    val left = (-offset.x / scale).coerceIn(0f, plan.widthPx.toFloat())
+    val top = (-offset.y / scale).coerceIn(0f, plan.heightPx.toFloat())
+    val right = ((viewW - offset.x) / scale).coerceIn(0f, plan.widthPx.toFloat())
+    val bottom = ((viewH - offset.y) / scale).coerceIn(0f, plan.heightPx.toFloat())
+    val sample = PlanImage.sampleFor(maxOf(kx, ky) / scale)
+    // No better than the preview at this sample size.
+    if (sample >= image.width / image.preview.width) return null
+    val r = DetailRequest(
+        floor(left * kx).toInt().coerceIn(0, image.width), floor(top * ky).toInt().coerceIn(0, image.height),
+        ceil(right * kx).toInt().coerceIn(0, image.width), ceil(bottom * ky).toInt().coerceIn(0, image.height),
+        sample, kx, ky,
+    )
+    return r.takeIf { it.right > it.left && it.bottom > it.top }
 }
 
 private class PlanProps(
@@ -275,6 +351,13 @@ private fun FloorPlanCanvas(props: PlanProps, modifier: Modifier = Modifier) {
     val vp = props.viewport
     val plan = props.plan
     val background by rememberPlanBackground(plan)
+    var detail by remember(background) { mutableStateOf<PlanDetail?>(null) }
+    // For tests: flips once per change, so panning doesn't recompose the canvas every frame.
+    val detailCurrentState = remember(background) {
+        derivedStateOf { detail.let { it != null && it.zoom == vp.zoom && it.offset == vp.offset } }
+    }
+    val detailCurrent = detailCurrentState.value
+    val imageLoaded = background != null
     val canvasLabel = stringResource(R.string.a11y_plan_canvas, plan.name)
     val typeLabels = TileType.entries.associateWith { stringResource(it.labelRes()) }
     // A plan saved with width or tile size 0 would divide by zero below.
@@ -294,6 +377,30 @@ private fun FloorPlanCanvas(props: PlanProps, modifier: Modifier = Modifier) {
         val viewH = with(density) { maxHeight.toPx() }
         // At zoom 1 the plan fits the viewport width.
         val base = plan.fitScale(viewW) ?: 1f
+
+        LaunchedEffect(plan, background, base) {
+            vp.maxZoom = PlanViewport.maxZoomFor(plan, background, base)
+            if (vp.zoom > vp.maxZoom) vp.zoom = vp.maxZoom
+        }
+
+        // Zoomed in past the preview's own resolution: decode the visible part of the full image,
+        // once the view has stopped moving. The preview stays underneath while it decodes.
+        LaunchedEffect(plan, background, base, viewW, viewH) {
+            val image = background ?: return@LaunchedEffect
+            if (!image.hasDetail) return@LaunchedEffect
+            snapshotFlow { vp.zoom to vp.offset }.collectLatest { (z, o) ->
+                delay(DETAIL_DELAY_MS)
+                val request = detailRequest(plan, image, base * z, o, viewW, viewH)
+                if (request == null) { detail = null; return@collectLatest }
+                val current = detail
+                if (current != null && current.request == request) {
+                    detail = PlanDetail(request, current.bitmap, z, o)
+                    return@collectLatest
+                }
+                val bitmap = withContext(Dispatchers.Default) { image.detail(request.region, request.sample) }
+                detail = bitmap?.let { PlanDetail(request, it, z, o) }
+            }
+        }
 
         fun clamp(o: Offset, z: Float): Offset {
             val w = plan.widthPx * base * z
@@ -315,10 +422,14 @@ private fun FloorPlanCanvas(props: PlanProps, modifier: Modifier = Modifier) {
         Canvas(
             Modifier
                 .fillMaxSize()
-                .semantics { contentDescription = canvasLabel }
+                .semantics {
+                    contentDescription = canvasLabel
+                    this[PlanImageLoaded] = imageLoaded
+                    this[PlanDetailCurrent] = detailCurrent
+                }
                 .pointerInput(plan.id, base) {
                     detectTransformGestures { centroid, pan, gestureZoom, _ ->
-                        val newZoom = (vp.zoom * gestureZoom).coerceIn(PlanViewport.MIN, PlanViewport.MAX)
+                        val newZoom = (vp.zoom * gestureZoom).coerceIn(PlanViewport.MIN, vp.maxZoom)
                         val k = newZoom / vp.zoom
                         // Keep the point under the fingers still while zooming.
                         val o = (vp.offset - centroid) * k + centroid + pan
@@ -340,7 +451,7 @@ private fun FloorPlanCanvas(props: PlanProps, modifier: Modifier = Modifier) {
         ) {
             val s = base * vp.zoom
             withTransform({ translate(vp.offset.x, vp.offset.y); scale(s, s, pivot = Offset.Zero) }) {
-                drawPlan(plan, background, typeLabels, props.tiles, props.selectedId, c, measurer, pulse)
+                drawPlan(plan, background, detail, typeLabels, props.tiles, props.selectedId, c, measurer, pulse)
             }
         }
     }
@@ -348,7 +459,8 @@ private fun FloorPlanCanvas(props: PlanProps, modifier: Modifier = Modifier) {
 
 private fun DrawScope.drawPlan(
     plan: FloorPlan,
-    background: ImageBitmap?,
+    background: PlanImage?,
+    detail: PlanDetail?,
     typeLabels: Map<TileType, String>,
     tiles: List<FloorPlanTile>,
     selectedId: Long?,
@@ -386,11 +498,27 @@ private fun DrawScope.drawPlan(
         is PlanBackground.Image, null -> {
             drawRect(c.surface, size = Size(plan.widthPx.toFloat(), plan.heightPx.toFloat()))
             if (background != null) drawImage(
-                background,
+                background.preview,
                 dstSize = IntSize(plan.widthPx, plan.heightPx),
                 alpha = 0.85f,
                 filterQuality = FilterQuality.Medium,
             )
+            // The visible part at full resolution, over the preview, drawn the same way.
+            if (background != null && detail != null) {
+                val r = detail.planRect
+                drawRect(c.surface, r.topLeft, r.size)
+                withTransform({
+                    translate(r.left, r.top)
+                    scale(r.width / detail.bitmap.width, r.height / detail.bitmap.height, pivot = Offset.Zero)
+                }) {
+                    drawImage(
+                        detail.bitmap,
+                        dstSize = IntSize(detail.bitmap.width, detail.bitmap.height),
+                        alpha = 0.85f,
+                        filterQuality = FilterQuality.Medium,
+                    )
+                }
+            }
         }
     }
 
@@ -478,7 +606,7 @@ private fun MapControls(
             fullScreenAction, size = 44.dp,
         )
         Box(Modifier.height(4.dp))
-        IconSquareButton(Icons.Filled.Add, stringResource(R.string.a11y_zoom_in), { zoomBy(vp, 1.5f) }, size = 44.dp, enabled = vp.zoom < PlanViewport.MAX)
+        IconSquareButton(Icons.Filled.Add, stringResource(R.string.a11y_zoom_in), { zoomBy(vp, 1.5f) }, size = 44.dp, enabled = vp.zoom < vp.maxZoom)
         IconSquareButton(Icons.Filled.Remove, stringResource(R.string.a11y_zoom_out), { zoomBy(vp, 1 / 1.5f) }, size = 44.dp, enabled = vp.zoom > PlanViewport.MIN)
         if (hasSelection) IconSquareButton(Icons.Filled.MyLocation, stringResource(R.string.a11y_center_selection), onCenter, size = 44.dp)
     }
@@ -486,7 +614,7 @@ private fun MapControls(
 
 /** Button zoom keeps the top-left anchored; the canvas clamps on the next gesture or center request. */
 private fun zoomBy(vp: PlanViewport, factor: Float) {
-    val z = (vp.zoom * factor).coerceIn(PlanViewport.MIN, PlanViewport.MAX)
+    val z = (vp.zoom * factor).coerceIn(PlanViewport.MIN, vp.maxZoom)
     vp.offset = vp.offset * (z / vp.zoom)
     vp.zoom = z
 }

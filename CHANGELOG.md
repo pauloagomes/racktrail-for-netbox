@@ -9,6 +9,7 @@
 ### Fixed
 
 - Tapping the tab that is already open goes back to its first screen. It restored the tab's saved screens, so Offline sites (or a pushed device, rack or trace) stayed on screen and **Find** seemed to do nothing.
+- Floor plans with a large background image (downloaded or from a site package) stay sharp when zoomed in. The whole image was decoded at most 2048 pixels on its longest side and enlarged, and the zoom stopped at 4x. Now the visible part is decoded from the full-size image once the map stops moving, and the zoom goes up to about two screen pixels per image pixel (at most 12x). The package still carries the original image, so its size doesn't change.
 - CI: the NetBox plugin job pulls its Postgres and Redis images from the ECR Public mirror, because anonymous Docker Hub pulls failed with HTTP 429.
 
 ## [0.4.0] - 2026-12-16
