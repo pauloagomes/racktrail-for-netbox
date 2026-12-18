@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-18
+
 ### Added
 
 - Privacy policy for the app ([PRIVACY.md](PRIVACY.md)).
