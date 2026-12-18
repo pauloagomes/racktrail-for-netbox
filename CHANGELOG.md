@@ -5,6 +5,7 @@
 ### Added
 
 - Privacy policy for the app ([PRIVACY.md](PRIVACY.md)).
+- A **Privacy policy** link under the app version on the sign-in and account screen opens the policy.
 
 ## [0.4.1] - 2026-12-17
 

@@ -417,6 +417,8 @@
     <string name="language_english">English</string>
     <string name="language_portuguese_brazil">Português (Brasil)</string>
     <string name="settings_app_version">Version %1$s (code %2$d)</string>
+    <string name="privacy_policy_link">Privacy policy</string>
+    <string name="privacy_policy_url" translatable="false">https://github.com/pauloagomes/racktrail-for-netbox/blob/main/PRIVACY.md</string>
     <string name="sign_in_title">Sign in</string>
     <string name="sign_in_password_advice">Sign in with your NetBox account. The password is sent once to create this device\'s access and is not saved. What the app may do depends on your NetBox permissions.</string>
     <string name="sign_in_user">User name</string>

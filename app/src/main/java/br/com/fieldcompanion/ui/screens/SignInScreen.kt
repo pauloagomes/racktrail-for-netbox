@@ -4,7 +4,9 @@ import br.com.fieldcompanion.AppLanguageChoice
 import br.com.fieldcompanion.BuildConfig
 import br.com.fieldcompanion.R
 import br.com.fieldcompanion.netbox.InvalidSettings
+import android.content.Intent
 import android.content.res.Resources
+import android.net.Uri
 import android.os.Build
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -133,7 +135,8 @@ internal fun SignInScreen(
     // A certificate accepted in the warning, for one canonical URL, until the URL changes or the screen closes.
     var accepted by remember(credentials) { mutableStateOf<Pair<String, String>?>(null) }
     val scope = rememberCoroutineScope()
-    val res = LocalContext.current.resources
+    val context = LocalContext.current
+    val res = context.resources
     val clearLabel = stringResource(
         when {
             cleanupRequired -> R.string.settings_clear_local_data
@@ -304,6 +307,11 @@ internal fun SignInScreen(
                 stringResource(R.string.settings_app_version, appVersion.first, appVersion.second),
                 style = MaterialTheme.typography.bodySmall,
             )
+            TextButton(onClick = {
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(context.getString(R.string.privacy_policy_url))))
+                }
+            }) { Text(stringResource(R.string.privacy_policy_link)) }
             if (signedIn && !cleanupRequired) {
                 Text(stringResource(R.string.app_full_name), style = MaterialTheme.typography.titleSmall)
                 Text(stringResource(R.string.brand_notice), style = MaterialTheme.typography.bodySmall)
