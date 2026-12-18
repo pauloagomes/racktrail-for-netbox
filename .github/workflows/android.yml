@@ -24,10 +24,6 @@ jobs:
       # The app's JVM tests (Robolectric): database migrations, view models and the screenshot
       # references in app/src/test/screenshots. A changed screen fails here; its *_actual.png and
       # *_compare.png images are in the "screenshots" artifact.
-      - name: Record new screenshots (temporary)
-        run: |
-          ./gradlew --no-daemon :app:recordRoborazziDebug --tests 'br.com.fieldcompanion.screenshots.ScreenshotTest.signIn' --tests 'br.com.fieldcompanion.screenshots.ScreenshotTest.signInRejected' --tests 'br.com.fieldcompanion.screenshots.ScreenshotTest.signInWaitAfterRefusal' --tests 'br.com.fieldcompanion.screenshots.ScreenshotTest.account' --tests 'br.com.fieldcompanion.screenshots.ScreenshotTest.signInOffersPackagesWithoutNetwork' --tests 'br.com.fieldcompanion.screenshots.PtBrScreenshotTest.signInPtBr' --tests 'br.com.fieldcompanion.screenshots.PtBrScreenshotTest.accountPtBr'
-          git status --porcelain --untracked-files=all -- app/src/test/screenshots | awk '{print $2}' | while read -r f; do echo "=== $f"; base64 -w0 "$f"; echo; done
       - name: App unit tests and screenshots
         run: ./gradlew --no-daemon :app:verifyRoborazziDebug
       # Room writes the schema JSON while compiling: a difference means app/schemas was not updated
