@@ -270,6 +270,7 @@
     <string name="language_english">English</string>
     <string name="language_portuguese_brazil">Português (Brasil)</string>
     <string name="settings_app_version">Versão %1$s (código %2$d)</string>
+    <string name="privacy_policy_link">Política de privacidade</string>
     <string name="sign_in_title">Entrar</string>
     <string name="sign_in_password_advice">Entre com sua conta do NetBox. A senha é enviada uma vez para criar o acesso deste celular e não é salva. O que o app pode fazer depende das suas permissões no NetBox.</string>
     <string name="sign_in_user">Nome de usuário</string>
